@@ -30,7 +30,6 @@ def receipt(db, principal, cmd):
             (principal, cmd.idempotency_key),
         ).fetchone()
         if row:
-            verify_receipts(db, infra.events(db))
             if row["digest"] != digest(cmd):
                 raise Error("IDEMPOTENCY_CONFLICT", "idempotency_key")
             return outcome(
@@ -41,13 +40,11 @@ def receipt(db, principal, cmd):
             )
 
 
-def plan(db, cmd):
+def plan(db, cmd, current, capacity):
     if cmd.action == "init":
         if infra.snapshot(db):
             raise Error("ALREADY_INITIALIZED")
         return [], []
-    current = infra.bottles(db)
-    capacity = infra.capacity(db)
     if cmd.action == "receive":
         release = next(
             (
@@ -82,12 +79,13 @@ class Service:
         cmd.validate()
         actor, path = self.principal, self.path
         init = cmd.action == "init"
-        with infra.transaction(path, init=init) as db:
+        with infra.transaction(path, init=init) as (db, fresh):
+            current, capacity, _ = checked_state(db) if not fresh else ([], None, [])
             cached = receipt(db, actor, cmd)
             if cached:
                 return cached
             version = infra.snapshot(db)
-            current, changed = plan(db, cmd)
+            current, changed = plan(db, cmd, current, capacity)
         after = [b for b in current if b.id != cmd.bottle_id] + changed
         proposal = dict(
             preview_id=uid(),
@@ -105,7 +103,9 @@ class Service:
         shown = deepcopy(proposal)
         if self.approve(shown) is not True or shown != proposal:
             raise Error("FORBIDDEN")
-        with infra.transaction(path, write=True, init=init) as db:
+        with infra.transaction(path, write=True, init=init) as (db, fresh):
+            if not fresh:
+                checked_state(db)
             cached = receipt(db, actor, cmd)
             if cached:
                 return cached
@@ -157,28 +157,41 @@ class Service:
             return outcome("committed", version + 1, version + 1, result)
 
     def read(self, history=False, verify=False):
-        with infra.transaction(self.path) as db:
+        with infra.transaction(self.path) as (db, _):
             version = infra.snapshot(db)
-            current = infra.bottles(db)
-            capacity = infra.capacity(db)
-            if not history:
-                return version, dict(
-                    capacity=capacity,
-                    counts=counts(current),
-                    bottles=[asdict(b) for b in current],
-                )
-            events = infra.events(db)
-            result = dict(events=events)
             if verify:
-                try:
-                    replay = replay_events(events, capacity)
-                except (TypeError, KeyError, ValueError, Error):
-                    raise Error("REPLAY_MISMATCH") from None
-                verify_receipts(db, events)
-                if replay != {b.id: b for b in current}:
-                    raise Error("REPLAY_MISMATCH")
-                result.update(verified=True, counts=counts(replay.values()))
-            return version, result
+                current, _, events = checked_state(db)
+                return version, dict(
+                    events=events, verified=True, counts=counts(current)
+                )
+            if history:
+                return version, dict(events=infra.events(db))
+            current = infra.bottles(db)
+            return version, dict(
+                capacity=infra.capacity(db),
+                counts=counts(current),
+                bottles=[asdict(b) for b in current],
+            )
+
+
+def checked_state(db):
+    """Verify the caller's transaction snapshot before trusting even a cached result."""
+    capacity = infra.capacity(db)
+    events = infra.events(db)
+    try:
+        replay = replay_events(events, capacity)
+    except (TypeError, KeyError, ValueError, Error):
+        raise Error("REPLAY_MISMATCH") from None
+    verify_receipts(db, events)
+    current = infra.bottles(db)
+    if replay != {b.id: b for b in current}:
+        raise Error("REPLAY_MISMATCH")
+    releases = {(b.release_id, b.wine, b.vintage) for b in current}
+    if releases != {
+        tuple(row) for row in db.execute("SELECT id,wine,vintage FROM release")
+    }:
+        raise Error("REPLAY_MISMATCH")
+    return current, capacity, events
 
 
 def replay_events(events, capacity):

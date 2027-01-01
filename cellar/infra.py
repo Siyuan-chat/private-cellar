@@ -12,7 +12,7 @@ BUSY_TIMEOUT = 2.0
 def transaction(path, write=False, init=False):
     if not path.exists() and not (init and write):
         if init:
-            yield None
+            yield None, True
             return
         raise Error("NOT_INITIALIZED")
     if init and write:
@@ -32,8 +32,10 @@ def transaction(path, write=False, init=False):
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0 and init:
+                if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                    raise Error("CORRUPT_STORAGE")
                 if not write:
-                    yield None
+                    yield None, True
                     return
                 # executescript would implicitly commit the migration early.
                 sql = ""
@@ -46,7 +48,7 @@ def transaction(path, write=False, init=False):
                         sql = ""
             elif version != 1:
                 raise Error("UNSUPPORTED_SCHEMA" if version else "NOT_INITIALIZED")
-            yield db
+            yield db, version == 0
 
 
 def snapshot(db):
@@ -59,7 +61,7 @@ def snapshot(db):
 
 def bottles(db):
     rows = db.execute("""SELECT b.id,release_id,wine,vintage,slot,state,version
-                         FROM bottle b JOIN release r ON r.id=b.release_id ORDER BY b.rowid""")
+                         FROM bottle b LEFT JOIN release r ON r.id=b.release_id ORDER BY b.rowid""")
     return [Bottle(**row) for row in rows]
 
 

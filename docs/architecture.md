@@ -82,3 +82,7 @@ HTTP /v1、命令行 cellar 和 MCP stdio 都由同一套类型定义生成或�
 写命令的 data.response_kind 为 preview、committed 或 replayed。snapshot_version 对应返回数据版本，current_snapshot_version 是本次读取时的库版本。重复预览已提交的键返回 replayed，counts 属于 committed_snapshot_version，当前库存用 list 查询。只有 preview 需要确认。独立 --preview 是一次性试算，不能作为批准提交。最终交互展示的完整提案绑定本机主体、命令、瓶、键和库版本，五分钟后失效。任何并发提交都可能使提案过期。同键同主体成功重试只读回执。M0 的本地操作系统账户是信任边界，TTY 不能证明操作者是人。不得向 Agent 开放终端或审批回调。跨入口身份认证、权限矩阵与可跨请求消费的审批留待 M1。
 
 history --verify 核对每个命令的事件分组、主体、请求摘要、连续快照、回执结果和逐瓶投影。保留 schema 1。DATABASE_BUSY 稍后可原键重试，STALE_VERSION 与 APPROVAL_EXPIRED 须重新预览确认，INVALID_RECEIPT、CORRUPT_STORAGE 和 REPLAY_MISMATCH 须停止写入并检查本地副本。
+
+### M0 异常库写入保护
+
+已有 v1 库在只读事务内先核验全史和当前投影，再查幂等键、生成提案。确认后在 BEGIN IMMEDIATE 内重新核验、查回执、检查期限及版本，直到提交才释放写锁。只对首次空库迁移跳过既有历史核验。核验失败连旧回执也不返回。list 与未加 --verify 的 history 仅用于查看存储内容，不能证明一致性。正常重试和验证各扫描一次历史，正常提交扫描两次，分别对应两个独立事务。按事件、回执和投影总数据量线性增长，内存需容纳历史及当前投影。无跨事务健康缓存。
