@@ -6,6 +6,13 @@ import sqlite3
 import sys
 from .application import Service, uid
 from .domain import Command, Error
+from .contracts import (
+    ExecutionContext,
+    RequestEnvelope,
+    QuerySpec,
+    response_base,
+    error_response,
+)
 
 
 class Parser(argparse.ArgumentParser):
@@ -54,53 +61,26 @@ def confirm(proposal):
 
 def main():
     os.umask(0o077)
-    response = dict(
-        schema_version=1,
-        request_id=uid(),
-        snapshot_version=None,
-        data=None,
-        evidence=[],
-        warnings=[],
-    )
+    response = response_base(uid())
     try:
         args = vars(parser().parse_args())
         args.pop("json")
         service = Service(
             Path.home() / ".private-cellar" / "cellar.sqlite3", "local", confirm
         )
+        context = ExecutionContext(response["request_id"], service.principal)
+        preview = args.pop("preview", False)
         if args["action"] in ("list", "history"):
-            version, data = service.read(
-                args["action"] == "history", args.get("verify", False)
-            )
+            command = QuerySpec(**args)
         else:
-            preview = args.pop("preview")
             if "slots" in args:
                 args["slots"] = tuple(args["slots"])
-            version, data = service.execute(Command(**args), preview)
-        response.update(
-            snapshot_version=version,
-            data=data,
-            evidence=[
-                b["id"] + "@" + str(b["version"]) for b in data.get("bottles", [])
-            ],
-        )
+            command = Command(**args)
+        response = service.dispatch(
+            RequestEnvelope(context, command, preview)
+        ).response()
     except (Error, sqlite3.Error, OSError, KeyboardInterrupt) as exc:
-        if isinstance(exc, sqlite3.Error):
-            code = getattr(exc, "sqlite_errorcode", 0) & 255
-            if code in (5, 6) or "locked" in str(exc):
-                exc = Error("DATABASE_BUSY")
-            elif code in (11, 26) or "not a database" in str(exc):
-                exc = Error("CORRUPT_STORAGE")
-        if not isinstance(exc, Error):
-            exc = Error(
-                "CANCELLED" if isinstance(exc, KeyboardInterrupt) else "STORAGE_ERROR"
-            )
-        response["error"] = dict(
-            code=exc.code,
-            field=exc.field,
-            retryable=exc.code
-            in ("STALE_VERSION", "APPROVAL_EXPIRED", "DATABASE_BUSY"),
-        )
+        response["error"] = error_response(exc)
     print(
         json.dumps(
             response, ensure_ascii=False, indent=None if "--json" in sys.argv else 2

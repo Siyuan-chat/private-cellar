@@ -52,7 +52,7 @@ HTTP /v1、命令行 cellar 和 MCP stdio 都由同一套类型定义生成或�
 |tasting.compare|按场次和瓶况并列，缺项返回 null|notes.read|
 |import.preview|解析用户文件选择器签发的本地句柄|import.stage|
 |command.preview|校验 receive、move、open、finish、correct、note、plan、import 等白名单动作|相应草拟权限|
-|command.commit|提交已批准的精确命令|write + 本地批准|
+|result.get|只读本人获准的执行结果|按当前授权过滤|
 |share.draft|构造脱敏预览，不联网|share.stage，不能发布|
 
 示例请求与响应（合成数据，ID 为短写）：
@@ -64,7 +64,7 @@ HTTP /v1、命令行 cellar 和 MCP stdio 都由同一套类型定义生成或�
 {"preview_id":"p9","diff":{"sealed":-1,"opened":1,"occupied":0},"evidence":["b7@4"],"warnings":[],"requires_approval":true}
 ~~~
 
-预览无业务写入。可信本地界面展示变更与影响，由人批准，服务端绑定主体、操作、规范化参数摘要、版本和五分钟期限。Agent 不能签发批准。commit 仅接收 preview_id 与原幂等键，原子消费批准；成功重试返回相同回执。并发冲突重新预览。统一返回 schema_version、request_id、snapshot_version、data、evidence、warnings；错误含 code、field、retryable。区分 INVALID_TRANSITION、SLOT_CONFLICT、STALE_VERSION、FORBIDDEN、APPROVAL_EXPIRED、IMPORT_CONFLICT。任何外部评论、OCR 或表格文字均视为数据，不能触发命令。
+预览无业务写入。可信本地界面展示变更与影响，由人批准，服务端绑定主体、操作、规范化参数摘要、版本和五分钟期限。Agent 不能签发批准。用户在可信界面批准后由服务立即执行，受限 Agent 没有提交能力。成功重试按当前权限返回历史结果。并发冲突重新预览。统一返回 schema_version、request_id、snapshot_version、data、evidence、warnings；错误含 code、field、retryable。区分 INVALID_TRANSITION、SLOT_CONFLICT、STALE_VERSION、FORBIDDEN、APPROVAL_EXPIRED、IMPORT_CONFLICT。任何外部评论、OCR 或表格文字均视为数据，不能触发命令。
 
 ## 社区隔离
 
@@ -86,3 +86,7 @@ history --verify 核对每个命令的事件分组、主体、请求摘要、连
 ### M0 异常库写入保护
 
 已有 v1 库在只读事务内先核验全史和当前投影，再查幂等键、生成提案。确认后在 BEGIN IMMEDIATE 内重新核验、查回执、检查期限及版本，直到提交才释放写锁。只对首次空库迁移跳过既有历史核验。核验失败连旧回执也不返回。list 与未加 --verify 的 history 仅用于查看存储内容，不能证明一致性。正常重试和验证各扫描一次历史，正常提交扫描两次，分别对应两个独立事务。按事件、回执和投影总数据量线性增长，内存需容纳历史及当前投影。无跨事务健康缓存。
+
+## M1a-1 · 契约与兼容性
+
+采用 M1 Planning Draft v1.1 及补充要求。已实现 [库存 v1 契约](adr/000-inventory-v1.md) 和 CLI 接入。后续设计见 [请求关联](adr/001-request-recovery.md) 和 [本地身份](adr/002-local-identity.md)。A27 在本阶段验收，A28、A29 仅规定后续测试。跨入口对照使用同库同请求时比对 UUID、快照及回执，隔离副本独立创建时仅对新随机 ID 做双射映射，保留对象关系、数量、状态、顺序和权限差异。后续性能测试分冷暖启动、单批与多批，分开报告等待与执行时间。三次中位数只作初筛，P95 每场景至少 100 次并报告样本量及环境。

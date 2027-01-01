@@ -73,3 +73,17 @@ requirements-dev.txt 锁定构建工具 setuptools（MIT）、wheel（MIT），�
 ### 异常库处理
 
 已有 v1 库无需迁移。预览、幂等重试和新写入都会先核验历史与投影。确认后在写事务内再次核验，即使快照编号未变化。发现异常时不返回旧回执，也不自动修复、重建或覆盖记录。普通 list 和 history 是未核验的诊断视图，请以 history --verify 的结果判断一致性。失败时停止写入，关闭进程后保留完整目录副本，单独检查已知健康的本地副本。M0 不提供自动恢复或防篡改保证。
+
+## M1a-1 本地契约回归
+
+仍使用 Schema v1，原命令不变。成功写命令及预览增加顶层 command_schema_version。错误中的 recovery_action 指示恢复动作，仅 retry_same_key 允许有限次原键重试。repreview 要求刷新并重新确认。旧 retryable 字段仍兼容。详见[架构决策](docs/architecture.md)。
+
+在具有封版提交历史的完整 Git 工作区激活上述虚拟环境并安装锁定依赖后执行以下检查。差分脚本需要本地已有提交 8113b3eeeb157cf831d54448cb38793719de80a3。脚本从该提交提取 M0 包，在临时 HOME 生成合成库，离线构建并全新安装当前 wheel，验证全部旧命令、追加操作、旧程序回读及仓库外 PTY。不会查找现有酒窖。
+
+```sh
+python -m pytest -q
+python -m unittest discover -s tests -v
+bash tests/compat_m0.sh
+```
+
+本阶段没有跨进程审批、身份登记、HTTP、MCP 或 Web 功能。回退使用封版代码重建虚拟环境，现有合法 v1 库无需转换。

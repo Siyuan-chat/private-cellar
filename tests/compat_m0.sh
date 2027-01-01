@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run from a clean checkout with locked build tools installed. No network needed.
+set -euo pipefail
+base=8113b3eeeb157cf831d54448cb38793719de80a3
+root=$PWD
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/base" "$work/build" "$work/home"
+git archive "$base" cellar | tar -x -C "$work/base"
+cp -R cellar pyproject.toml LICENSE "$work/build/"
+cp tests/compat_m0.py "$work/"
+export HOME="$work/home" PYTHONNOUSERSITE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+unset PYTHONPATH
+cd "$work"
+python -m pip wheel --no-index --no-build-isolation --no-deps -w wheels ./build
+python -m venv clean
+clean/bin/python -m pip install --no-index wheels/*.whl
+PYTHONPATH="$work/base" clean/bin/python -S compat_m0.py seed
+clean/bin/python -I compat_m0.py check
+PYTHONPATH="$work/base" clean/bin/python -S compat_m0.py reverse
+PATH="$work/clean/bin:$PATH" clean/bin/python "$root/tests/installed_cli.py"

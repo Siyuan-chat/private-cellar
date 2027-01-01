@@ -1,9 +1,19 @@
 import json
 from itertools import groupby, zip_longest
 from copy import deepcopy
-from dataclasses import asdict
+from .contracts import (
+    digest,
+    command_fields,
+    event_payload,
+    read_projection,
+    projection,
+    receipt_result,
+    Proposal,
+    RequestEnvelope,
+    QuerySpec,
+    ExecutionResult,
+)
 from datetime import datetime, timezone
-from hashlib import sha256
 from time import monotonic
 from uuid import uuid4
 from typing import Protocol
@@ -12,15 +22,11 @@ from .domain import Bottle, Command, Error, counts
 
 
 class Approval(Protocol):
-    def __call__(self, preview: dict) -> bool: ...
+    def __call__(self, preview: Proposal) -> bool: ...
 
 
 def uid():
     return str(uuid4())
-
-
-def digest(cmd):
-    return sha256(json.dumps(asdict(cmd), sort_keys=True).encode()).hexdigest()
 
 
 def receipt(db, principal, cmd):
@@ -75,6 +81,18 @@ class Service:
     def __init__(self, path, principal, approve: Approval):
         self.path, self.principal, self.approve = path, principal, approve
 
+    def dispatch(self, request: RequestEnvelope) -> ExecutionResult:
+        if request.context.principal_id != self.principal:
+            raise Error("FORBIDDEN")
+        command = request.command
+        if isinstance(command, QuerySpec):
+            version, data = self.read(command.action == "history", command.verify)
+        else:
+            version, data = self.execute(command, request.preview)
+        return ExecutionResult(
+            request.context.request_id, version, data, isinstance(command, Command)
+        )
+
     def execute(self, cmd: Command, preview=False):
         cmd.validate()
         actor, path = self.principal, self.path
@@ -87,14 +105,14 @@ class Service:
             version = infra.snapshot(db)
             current, changed = plan(db, cmd, current, capacity)
         after = [b for b in current if b.id != cmd.bottle_id] + changed
-        proposal = dict(
+        proposal = Proposal(
             preview_id=uid(),
             principal=actor,
-            command=asdict(cmd),
+            command=command_fields(cmd),
             snapshot_version=version,
             before=counts(current),
             after=counts(after),
-            bottles=[asdict(b) for b in changed],
+            bottles=[projection(b) for b in changed],
             requires_approval=True,
         )
         if preview:
@@ -125,7 +143,7 @@ class Service:
             for b in changed or [None]:
                 if b:
                     infra.save(db, b)
-                payload = asdict(b) if b else dict(capacity=cmd.capacity)
+                payload = event_payload(b, cmd.capacity)
                 db.execute(
                     "INSERT INTO event VALUES(NULL,?,?,?,?,?,?,1,?)",
                     (
@@ -138,11 +156,7 @@ class Service:
                         json.dumps(payload),
                     ),
                 )
-            result = dict(
-                command_id=command_id,
-                bottles=[asdict(b) for b in changed],
-                counts=counts(after),
-            )
+            result = receipt_result(command_id, changed, counts(after))
             db.execute(
                 "INSERT INTO receipt VALUES(?,?,?,?,?,?)",
                 (
@@ -170,7 +184,7 @@ class Service:
             return version, dict(
                 capacity=infra.capacity(db),
                 counts=counts(current),
-                bottles=[asdict(b) for b in current],
+                bottles=[projection(b) for b in current],
             )
 
 
@@ -200,6 +214,7 @@ def replay_events(events, capacity):
     if (
         not events
         or events[0]["kind"] != "init"
+        or type(events[0]["payload"].get("capacity")) is not int
         or events[0]["payload"] != {"capacity": capacity}
     ):
         raise Error("REPLAY_MISMATCH")
@@ -208,7 +223,7 @@ def replay_events(events, capacity):
             raise Error("REPLAY_MISMATCH")
         if index == 1:
             continue
-        b = Bottle(**event["payload"])
+        b = read_projection(event["payload"])
         old = replay.get(b.id)
         if event["kind"] == "receive" and old is None and b.slot is not None:
             expected = Bottle(b.id, b.release_id, b.wine, b.vintage, b.slot)
@@ -303,7 +318,7 @@ def verify_receipts(db, events):
                     raise ValueError
                 if cmd.action == "init":
                     continue
-                b = Bottle(**event["payload"])
+                b = read_projection(event["payload"])
                 if event["bottle_id"] != b.id:
                     raise ValueError
                 before = counts([state[b.id]] if b.id in state else [])
@@ -311,8 +326,8 @@ def verify_receipts(db, events):
                 for name in totals:
                     totals[name] += after[name] - before[name]
                 state[b.id] = b
-                changed.append(asdict(b))
-            expected = dict(command_id=command_id, bottles=changed, counts=totals)
+                changed.append(b)
+            expected = receipt_result(command_id, changed, totals)
             actual = infra.decode(row["result"], "INVALID_RECEIPT")
             if json.dumps(actual, sort_keys=True) != json.dumps(
                 expected, sort_keys=True
