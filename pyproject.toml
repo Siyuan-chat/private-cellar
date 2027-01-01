@@ -9,10 +9,11 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.scripts]
+cellar-serve = "cellar.httpd:main"
 cellar = "cellar.cli:main"
 
 [tool.setuptools]
 packages = ["cellar"]
 
 [tool.setuptools.package-data]
-cellar = ["001.sql"]
+cellar = ["001.sql","web/*"]

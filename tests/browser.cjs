@@ -1,0 +1,92 @@
+// Optional browser test, no persistent profile, no external requests.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const [origin, code, operation] = JSON.parse(
+  require("fs").readFileSync(0, "utf8"),
+);
+(async () => {
+  const browser = await chromium.launch({
+    executablePath:
+      process.platform === "darwin"
+        ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        : "/usr/bin/google-chrome",
+    chromiumSandbox: true,
+    args: [
+      "--disable-background-networking",
+      "--disable-sync",
+      "--no-first-run",
+    ],
+  });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    page.setDefaultTimeout(5000);
+    const external = [],
+      errors = [];
+    page.on("pageerror", () => errors.push("script error"));
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) {
+        external.push(url.protocol);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.goto(origin);
+    await page.fill("#code", code);
+    await page.click("#enter");
+    const card = (key) =>
+      page
+        .locator("#content section")
+        .filter({ has: page.getByText(key, { exact: true }) });
+    await page.getByText("已过期，请重新提案").waitFor();
+    assert(await card("expiring").getByText("批准并执行").isDisabled());
+    assert.equal(await page.locator("script").count(), 1);
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await card("reject").getByText("拒绝", { exact: true }).click();
+    await page.getByText("已拒绝。").waitFor();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.route(
+      "**/approve-execute",
+      async (route) => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await card("approve").getByText("批准并执行").click();
+    await page.getByText(/请求未确认/).waitFor();
+    await page.click("#history");
+    await page.getByText(operation, { exact: true }).waitFor();
+    await page.click("#queue");
+    await page.getByText("版本冲突，请重新提案").waitFor();
+    await page.click("#verify");
+    await page.getByText(/核验通过/).waitFor();
+    await page.click("#clients");
+    await page.getByText("生成配对码").waitFor();
+    await page.click("#exit");
+    await page.locator("#enter").waitFor();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    console.log(
+      "Browser: phone, desktop, expiry, rejection, lost response recovery, stale, verification and logout passed",
+    );
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(
+    e.name,
+    e.stack
+      .split("\n")
+      .filter((l) => l.includes("browser.cjs"))
+      .map((l) => l.split("browser.cjs").pop()),
+  );
+  process.exitCode = 1;
+});

@@ -95,3 +95,19 @@ bash tests/compat_m0.sh
 激活上述测试环境后运行 `python -m pytest -q tests/test_approval.py`，再运行上节三条全量命令。只使用临时合成库和模拟凭据存储。无需迁移。回退先关闭宿主，保留受保护的登记目录与系统密钥，使用 M1a-1 或 M0 重建虚拟环境。原 CLI 可读取库存，不能恢复服务授权。
 
 M1a-2 复验修订后，每次重启均需 Owner 逐条确认存量授权。撤权失败时停止使用原服务，按[恢复说明](docs/approval.md)核验登记。回退旧版本前保持审批服务关闭，旧版不具备这项重启保护。
+
+## M1b-1 本地审批台
+
+已有 CLI 不需要 Node。需要浏览器审批时，在完整源码目录、已激活的虚拟环境中使用 Node 22 + npm，先构建本地资源再安装 Python 包。构建前准备依赖需要网络或本地缓存，运行时不需要联网。审批台只接受本机 IPv4 回环连接。
+
+```sh
+python -m pip install -r requirements-dev.txt
+npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+npm --prefix frontend run build
+python -m pip install --no-build-isolation --no-deps .
+cellar-serve --help
+```
+
+仅在本机专用账户下使用已初始化的 v1 合成库。首次建立系统登记用 `cellar-serve --register`，已有登记用 `cellar-serve`。访问终端显示的本机地址，在页面输入一次性码。切勿向 Agent 提供 Owner 码、终端或浏览器控制权。回车重发新码，输入 q 并回车停服。页面可配对、逐条复核存量客户端、批准、拒绝、撤权、核验及恢复执行记录。详见[本地 HTTP 接口和验收](docs/http.md)。
+
+开发验收不需要创建系统登记。在上面的依赖准备完成后使用系统 Chrome 执行 `bash tests/http_offline.sh`。它会重建资源和干净 wheel，在临时目录仅用模拟凭据运行。原有 55 项禁止任何 socket，回环测试独立运行。回退时先停服，保留本机登记和系统密钥，使用 M1a-2 封版提交 2fd0176793a239293a913b36a445cf7c3babfa15 重建虚拟环境。无需数据库迁移。

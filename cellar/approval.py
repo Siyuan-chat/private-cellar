@@ -488,3 +488,66 @@ class LocalService(Authority):
             finally:
                 with self.lock:
                     self.retire(p, self.status[p.id])
+
+    def owner_read(self, owner, resource):
+        """Authoritative Owner views, including recovery after a lost response."""
+        with self.work, self.lock:
+            self.owner_only(owner)
+            with self.verified() as (db, (current, capacity, events)):
+                version = infra.snapshot(db)
+                self.owner_only(owner)
+                if resource == "approvals":
+                    return dict(
+                        snapshot_version=version,
+                        server_time=time(),
+                        items=[
+                            dict(p.view(), remaining=max(0, p.deadline - self.clock()))
+                            for p in self.active.values()
+                            if self.status[p.id] == "pending"
+                        ],
+                    )
+                if resource == "results":
+                    rows = db.execute(
+                        "SELECT principal,result,snapshot FROM receipt ORDER BY snapshot DESC"
+                    )
+                    return [
+                        dict(
+                            infra.decode(row["result"]),
+                            committed_snapshot_version=row["snapshot"],
+                            client_id=row["principal"].split("/")[3],
+                        )
+                        for row in rows
+                        if row["principal"].startswith("svc1/" + self.cabinet + "/")
+                        and row["principal"].endswith("/" + self.owner)
+                        and len(row["principal"].split("/")) == 5
+                    ]
+                if resource == "verify":
+                    return dict(
+                        verified=True,
+                        events=len(events),
+                        snapshot_version=version,
+                        counts=counts(current),
+                    )
+                if resource == "history":
+                    return events
+                require(resource == "list")
+                return dict(
+                    bottles=list(map(projection, current)),
+                    counts=counts(current),
+                    capacity=capacity,
+                )
+
+    def locations(self, token):
+        with self.work, self.lock:
+            g = self.check(token)
+            require(not g or {READ, LOCATION} <= g.scopes)
+            with self.verified() as (_, (current, capacity, _events)):
+                self.check(token)
+                return dict(
+                    capacity=capacity,
+                    occupied=[
+                        dict(slot=b.slot, bottle_id=b.id)
+                        for b in current
+                        if b.slot is not None
+                    ],
+                )
