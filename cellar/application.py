@@ -131,44 +131,7 @@ class Service:
                 raise Error("APPROVAL_EXPIRED")
             if infra.snapshot(db) != version:
                 raise Error("STALE_VERSION", "snapshot_version")
-            command_id = uid()
-            now = datetime.now(timezone.utc).isoformat()
-            if init:
-                db.execute("INSERT INTO cabinet VALUES(?,?)", (uid(), cmd.capacity))
-            if cmd.action == "receive":
-                db.execute(
-                    "INSERT INTO release VALUES(?,?,?) ON CONFLICT(wine,vintage) DO NOTHING",
-                    (changed[0].release_id, cmd.wine, cmd.vintage),
-                )
-            for b in changed or [None]:
-                if b:
-                    infra.save(db, b)
-                payload = event_payload(b, cmd.capacity)
-                db.execute(
-                    "INSERT INTO event VALUES(NULL,?,?,?,?,?,?,1,?)",
-                    (
-                        uid(),
-                        command_id,
-                        b.id if b else None,
-                        cmd.action,
-                        now,
-                        actor,
-                        json.dumps(payload),
-                    ),
-                )
-            result = receipt_result(command_id, changed, counts(after))
-            db.execute(
-                "INSERT INTO receipt VALUES(?,?,?,?,?,?)",
-                (
-                    actor,
-                    cmd.idempotency_key,
-                    digest(cmd),
-                    json.dumps(result),
-                    command_id,
-                    version + 1,
-                ),
-            )
-            return outcome("committed", version + 1, version + 1, result)
+            return _persist(db, actor, cmd, changed, after, version, uid())
 
     def read(self, history=False, verify=False):
         with infra.transaction(self.path) as (db, _):
@@ -186,6 +149,47 @@ class Service:
                 counts=counts(current),
                 bottles=[projection(b) for b in current],
             )
+
+
+def _persist(db, actor, cmd, changed, after, version, command_id):
+    init = cmd.action == "init"
+    now = datetime.now(timezone.utc).isoformat()
+    if init:
+        db.execute("INSERT INTO cabinet VALUES(?,?)", (uid(), cmd.capacity))
+    if cmd.action == "receive":
+        db.execute(
+            "INSERT INTO release VALUES(?,?,?) ON CONFLICT(wine,vintage) DO NOTHING",
+            (changed[0].release_id, cmd.wine, cmd.vintage),
+        )
+    for b in changed or [None]:
+        if b:
+            infra.save(db, b)
+        payload = event_payload(b, cmd.capacity)
+        db.execute(
+            "INSERT INTO event VALUES(NULL,?,?,?,?,?,?,1,?)",
+            (
+                uid(),
+                command_id,
+                b.id if b else None,
+                cmd.action,
+                now,
+                actor,
+                json.dumps(payload),
+            ),
+        )
+    result = receipt_result(command_id, changed, counts(after))
+    db.execute(
+        "INSERT INTO receipt VALUES(?,?,?,?,?,?)",
+        (
+            actor,
+            cmd.idempotency_key,
+            digest(cmd),
+            json.dumps(result),
+            command_id,
+            version + 1,
+        ),
+    )
+    return outcome("committed", version + 1, version + 1, result)
 
 
 def checked_state(db):

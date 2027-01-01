@@ -1,0 +1,411 @@
+"""In-process service boundary. Only Client.call is for restricted adapters."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from threading import Lock
+from time import monotonic, time
+import sqlite3
+from . import application as app, infra
+from .contracts import (
+    command_fields,
+    digest,
+    projection,
+    error_response,
+    ExecutionContext,
+)
+from .domain import Command, Error, counts
+from .identity import (
+    Authority,
+    Grant,
+    READ,
+    LOCATION,
+    HISTORY,
+    PREVIEW,
+    RESULT,
+    canonical,
+    require,
+)
+
+
+@dataclass(frozen=True)
+class Plan:
+    grant: Grant
+    cmd: Command
+    context: ExecutionContext
+    version: int
+    current: tuple
+    changed: tuple
+    capacity: int
+    created: float
+    deadline: float
+    generation: str
+
+    @property
+    def key(self):
+        return self.grant.actor, self.cmd.idempotency_key
+
+    @property
+    def id(self):
+        return self.context.preview_id
+
+    @property
+    def after(self):
+        return [b for b in self.current if b.id != self.cmd.bottle_id] + list(
+            self.changed
+        )
+
+    def view(self):
+        old = [b for b in self.current if b.id == self.cmd.bottle_id]
+        _, cabinet, principal, client, owner = self.grant.actor.split("/")
+        data = dict(
+            proposal_schema_version=1,
+            preview_id=self.id,
+            operation_id=self.id,
+            requester_principal=principal,
+            client_id=client,
+            cellar_id=cabinet,
+            owner_id=owner,
+            executed_by="local_service",
+            grant_revision=self.grant.revision,
+            binding=self.generation,
+            canonical_command=command_fields(self.cmd),
+            command_digest=digest(self.cmd),
+            snapshot_version=self.version,
+            dependency_versions={b.id: b.version for b in old},
+            allocated_ids=[b.id for b in self.changed if not old],
+            idempotency_key=self.cmd.idempotency_key,
+            before=dict(
+                counts=counts(self.current), bottles=list(map(projection, old))
+            ),
+            after=dict(
+                counts=counts(self.after), bottles=list(map(projection, self.changed))
+            ),
+            affected_objects=[b.id for b in self.changed],
+            created_at=self.created,
+            expires_at=self.created + 300,
+            status="pending",
+        )
+        return dict(data, proposal_digest=sha256(canonical(data).encode()).hexdigest())
+
+
+def visible(row, g):
+    return {
+        k: v
+        for k, v in row.items()
+        if LOCATION in g.scopes or k not in ("slot", "occupied")
+    }
+
+
+def filtered(result, g):
+    require(RESULT in g.scopes, "RESULT_UNAVAILABLE")
+    return dict(
+        result,
+        bottles=[visible(b, g) for b in result["bottles"]],
+        counts=visible(result["counts"], g),
+    )
+
+
+def query(method, g, current, events, sort="id", filters=None):
+    if method == "history":
+        require(HISTORY in g.scopes and filters is None and sort == "id")
+        return [
+            dict(action=e["kind"], bottle=visible(e["payload"], g))
+            for e in events
+            if e["actor"] == g.actor and (LOCATION in g.scopes or e["kind"] != "move")
+        ]
+    fields = {"id", "release_id", "wine", "vintage", "state", "version"}
+    if LOCATION in g.scopes:
+        fields.add("slot")
+    if filters is None:
+        filters = {}
+    require(type(filters) is dict and filters.keys() <= fields and sort in fields)
+    rows = [b for b in current if all(getattr(b, k) == v for k, v in filters.items())]
+    rows.sort(key=lambda b: (getattr(b, sort) is None, getattr(b, sort)))
+    return dict(
+        bottles=[visible(projection(b), g) for b in rows],
+        counts=visible(counts(rows), g),
+    )
+
+
+class Client:
+    def __init__(self, service, token):
+        self.__service = service
+        self.__token = token
+
+    def call(self, method, **kwargs):
+        try:
+            return self.__service._call(self.__token, method, **kwargs)
+        except (TypeError, ValueError):
+            raise Error("INVALID_INPUT") from None
+        except (sqlite3.Error, OSError) as exc:
+            raise Error(error_response(exc)["code"]) from None
+
+
+class LocalService(Authority):
+    def __init__(self, path, vault=None, *, create=False, clock=monotonic):
+        if vault is None:
+            from .vault import SystemVault
+
+            vault = SystemVault()
+        self.path = path.resolve()
+        require(self.path.stat().st_nlink == 1)
+        self.file_id = self.identity()
+        self.generation = app.uid()
+        self.work = Lock()
+        self.active = {}
+        self.status = {}
+        with infra.transaction(self.path, write=True) as (db, _):
+            app.checked_state(db)
+            cabinet = db.execute("SELECT id FROM cabinet").fetchone()[0]
+            if create:
+                require(
+                    not db.execute(
+                        "SELECT 1 FROM receipt WHERE principal LIKE 'svc1/%'"
+                    ).fetchone()
+                )
+        super().__init__(self.path, cabinet, vault, create, clock)
+
+    def identity(self):
+        st = self.path.stat()
+        return st.st_dev, st.st_ino
+
+    def bound(self, db):
+        try:
+            require(
+                self.path.stat().st_nlink == 1
+                and self.identity() == self.file_id
+                and db.execute("SELECT id FROM cabinet").fetchone()[0] == self.cabinet,
+                "PREVIEW_MISMATCH",
+            )
+        except (OSError, Error):
+            self.disabled = True
+            raise Error("PREVIEW_MISMATCH") from None
+
+    @contextmanager
+    def verified(self, write=False):
+        with infra.transaction(self.path, write=write) as (db, _):
+            data = app.checked_state(db)
+            self.bound(db)
+            yield db, data
+
+    def reconnect(self, owner, client_id):
+        from .identity import Credential
+
+        with self.lock:
+            self.owner_only(owner)
+            require(client_id in self.clients)
+            try:
+                cred = Credential(client_id, self.vault[client_id])
+            except Exception:
+                raise Error("FORBIDDEN") from None
+            return self.connect(cred)
+
+    def connect(self, cred):
+        return Client(self, self.authenticate(cred))
+
+    def _call(
+        self,
+        token,
+        method,
+        *,
+        command=None,
+        refresh=False,
+        request_id=None,
+        key=None,
+        operation_id=None,
+        **options,
+    ):
+        with self.work, self.lock:
+            g = self.check(token)
+            require(g and method in ("list", "history", "preview", "result"))
+            result = method == "result"
+            require(result or (key is None and operation_id is None))
+            require(method == "preview" or (command is None and refresh is False))
+            require(
+                READ in g.scopes and (not result or RESULT in g.scopes),
+                "RESULT_UNAVAILABLE" if result else "FORBIDDEN",
+            )
+            require(
+                not options.keys() - {"sort", "filters"}
+                and (not options or method in ("list", "history"))
+            )
+            with self.verified() as (db, (current, capacity, events)):
+                self.check(token)
+                if result:
+                    require(
+                        type(key) is str and type(operation_id) is str,
+                        "RESULT_UNAVAILABLE",
+                    )
+                    row = db.execute(
+                        "SELECT result,snapshot FROM receipt WHERE principal=? AND key=? AND command_id=?",
+                        (g.actor, key, operation_id),
+                    ).fetchone()
+                    if row:
+                        if self.status.get(operation_id) == "unknown":
+                            self.status[operation_id] = "committed"
+                        return filtered(
+                            app.outcome(
+                                "replayed",
+                                row["snapshot"],
+                                infra.snapshot(db),
+                                infra.decode(row["result"]),
+                            )[1],
+                            g,
+                        )
+                    p = self.active.get((g.actor, key))
+                    require(p and p.id == operation_id, "RESULT_UNAVAILABLE")
+                    return self.summary(p, infra.snapshot(db))
+                if method == "preview":
+                    return self.propose(
+                        db, g, command, current, capacity, refresh, request_id
+                    )
+                return query(method, g, current, events, **options)
+
+    def summary(self, p, version):
+        if self.status[p.id] == "pending":
+            if self.clock() >= p.deadline:
+                self.status[p.id] = "expired"
+            elif (
+                p.version != version
+                or self.clients[p.grant.client_id]["revision"] != p.grant.revision
+            ):
+                self.status[p.id] = "invalidated"
+        if self.status[p.id] == "unknown":
+            self.status[p.id] = "invalidated"
+        return dict(
+            operation_id=p.id,
+            preview_id=p.id,
+            status=self.status[p.id],
+            action=p.cmd.action,
+            requires_owner_action=self.status[p.id] == "pending",
+        )
+
+    def propose(self, db, g, cmd, current, capacity, refresh, request_id):
+        require(
+            PREVIEW in g.scopes
+            and type(cmd) is Command
+            and cmd.action != "init"
+            and type(refresh) is bool
+        )
+        require(LOCATION in g.scopes or cmd.action in ("open", "finish"))
+        cmd = Command(**command_fields(cmd))
+        cmd.validate()
+        cached = app.receipt(db, g.actor, cmd)
+        if cached:
+            return filtered(cached[1], g)
+        version = infra.snapshot(db)
+        old = self.active.get((g.actor, cmd.idempotency_key))
+        if old:
+            require(digest(old.cmd) == digest(cmd), "IDEMPOTENCY_CONFLICT")
+            view = self.summary(old, version)
+            if not refresh:
+                require(view["status"] == "pending", "PREVIEW_MISMATCH")
+                return view
+        _, changed = app.plan(db, cmd, current, capacity)
+        ctx = ExecutionContext(
+            request_id or app.uid(), g.actor, g.client_id, preview_id=app.uid()
+        )
+        p = Plan(
+            g,
+            cmd,
+            ctx,
+            version,
+            tuple(current),
+            tuple(changed),
+            capacity,
+            time(),
+            self.clock() + 300,
+            self.generation,
+        )
+        if old:
+            self.status.pop(old.id)
+        self.active[p.key] = p
+        self.status[p.id] = "pending"
+        return self.summary(p, version)
+
+    def find(self, owner, operation):
+        self.owner_only(owner)
+        p = next((p for p in self.active.values() if p.id == operation), None)
+        require(p, "PREVIEW_NOT_FOUND")
+        self.current(p.grant)
+        if self.status[p.id] == "pending" and self.clock() >= p.deadline:
+            self.status[p.id] = "expired"
+        require(self.status[p.id] != "expired", "APPROVAL_EXPIRED")
+        require(self.status[p.id] == "pending", "PREVIEW_MISMATCH")
+        return p
+
+    def inspect(self, owner, operation):
+        with self.work, self.lock:
+            p = self.find(owner, operation)
+            with self.verified() as (db, _):
+                require(
+                    self.summary(p, infra.snapshot(db))["status"] == "pending",
+                    "STALE_VERSION",
+                )
+                return p.view()
+
+    def guard(self, owner, p, db):
+        self.owner_only(owner)
+        self.current(p.grant)
+        self.bound(db)
+        require(
+            self.active[p.key] is p
+            and self.status[p.id] == "executing"
+            and p.generation == self.generation,
+            "PREVIEW_MISMATCH",
+        )
+        require(self.clock() < p.deadline, "APPROVAL_EXPIRED")
+
+    def decide(self, owner, shown, action):
+        with self.work:
+            with self.lock:
+                self.owner_only(owner)
+                require(
+                    type(shown) is dict
+                    and action in ("approve_execute", "reject", "cancel")
+                )
+                p = self.find(owner, shown.get("preview_id"))
+                require(canonical(shown) == canonical(p.view()), "PREVIEW_MISMATCH")
+                if action != "approve_execute":
+                    self.status[p.id] = (
+                        "rejected" if action == "reject" else "cancelled"
+                    )
+                    return self.status[p.id]
+                self.status[p.id] = "executing"
+            try:
+                with self.verified(True) as (db, (current, capacity, _)):
+                    with self.lock:
+                        self.guard(owner, p, db)
+                        cached = app.receipt(db, p.grant.actor, p.cmd)
+                        if cached:
+                            require(cached[1]["command_id"] == p.id, "PREVIEW_MISMATCH")
+                            self.status[p.id] = "committed"
+                            return cached[1]
+                        require(
+                            infra.snapshot(db) == p.version
+                            and tuple(current) == p.current
+                            and capacity == p.capacity,
+                            "STALE_VERSION",
+                        )
+                    result = app._persist(
+                        db, p.grant.actor, p.cmd, p.changed, p.after, p.version, p.id
+                    )[1]
+                    with self.lock:
+                        self.guard(owner, p, db)
+                        self.status[p.id] = "unknown"
+                        db.commit()
+                self.status[p.id] = "committed"
+                return result
+            except BaseException as exc:
+                if self.status[p.id] == "executing":
+                    self.status[p.id] = "failed"
+                    if isinstance(exc, Error):
+                        self.status[p.id] = (
+                            "expired"
+                            if exc.code == "APPROVAL_EXPIRED"
+                            else "invalidated"
+                        )
+                if isinstance(exc, (sqlite3.Error, OSError)):
+                    raise Error(error_response(exc)["code"]) from None
+                raise

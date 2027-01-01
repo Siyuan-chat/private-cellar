@@ -79,12 +79,23 @@ def check(mode):
     else:
         raise AssertionError("A05")
     assert rows(path) == before
-    assert (
-        service.execute(
-            Command("open", "additional", bottle_id=b["id"], expected_version=1)
-        )[0]
-        == 6
-    )
+    from cellar.approval import LocalService
+    from cellar.identity import SCOPES
+
+    host = LocalService(path, {}, create=True)
+    try:
+        owner = host.unlock()
+        ticket = host.authorize(owner, host.offer(owner, SCOPES))
+        agent = host.connect(host.exchange(ticket))
+        cmd = Command("open", "additional", bottle_id=b["id"], expected_version=1)
+        operation = agent.call("preview", command=cmd)["operation_id"]
+        view = host.inspect(owner, operation)
+        assert (
+            host.decide(owner, view, "approve_execute")["committed_snapshot_version"]
+            == 6
+        )
+    finally:
+        host.close()
     assert service.read(True, True)[1]["verified"]
     print("A05 A22 A23 passed, original five tables unchanged on retries")
 
