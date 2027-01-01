@@ -1,0 +1,74 @@
+# 架构决策与接口 · RFC 001
+
+## 运行边界
+
+建议采用 Python 3.12、FastAPI、SQLAlchemy + Alembic、SQLite、React + TypeScript。单用户模块化单体，共享领域服务，核心不依赖模型供应商。首版本机浏览器配回环服务，静态资源本地打包；移动端远程访问需另做配对与传输保护，不直接监听局域网。社区使用独立进程、独立身份与 PostgreSQL。先完成离线版。
+
+~~~mermaid
+flowchart TD
+ UI[Web] --> A[本地 HTTP]
+ CLI[CLI] --> S[应用服务]
+ M[MCP stdio] --> S
+ A --> S
+ S --> D[领域规则与规划]
+ S --> V[(私有 SQLite)]
+ S --> F[本地附件]
+ S --> P[分享预览]
+ P --> H[用户确认]
+ H --> X[独立发布客户端]
+ X --> C[社区 API]
+ C --> B[(社区数据库)]
+~~~
+
+默认无遥测、联网、云账户及外部模型调用。远端 Agent 可以看到返回给它的字段，首次连接前说明范围。离线模式禁用所有出站客户端。公开服务不得挂载私有目录、访问本地数据库或回调私有接口。
+
+## 数据模型
+
+所有本地实体使用随机 UUID。时间戳 UTC，业务日按用户时区，保存年/月/日精度和 unknown。金额使用整数加 ISO 币种，增长率用 Decimal。允许用户修改显示编号。
+
+|聚合或表|关键字段及约束|
+|---|---|
+|wine / release|producer, cuvee, appellation, climat, grade, color, aliases；release 关联 wine、年份及 NV/unknown，模糊匹配仅提议|
+|purchase / line|订单状态、来源、报价时间、数量、实付、费用、成本可信度、plan_item_id；支持部分收货|
+|bottle|release_id, line_id?, external_id, format_ml, shape, state, remaining_ml?, version；来源命名空间与外部编号联合唯一|
+|location / slot / occupancy|父位置、类型、可用区间、兼容形状；每格仅一条有效占用，每瓶只能在一个位置，可占多格|
+|event|event_id, command_id, sequence, bottle_id, kind, effective_at?, recorded_at, actor, reason, correction_of?, payload_version；追加写|
+|session / observation|场次、瓶、私人文本、分项、量表、瓶况、附件引用；正文独立可删，不复制到事件日志|
+|window / reservation|适饮上下界、证据、置信度；任务锁定瓶或计划行，冲突需解除|
+|scenario / target / plan_item|基线版本、期限、筛选条件、数量、约束、互斥组、优先级、到货或开瓶区间、执行绑定|
+|import_batch / source_row|文件摘要、映射版本、逻辑来源键、行摘要、目标引用、冲突与审批结果；原始资料仅本地|
+|command_receipt|principal、幂等键、请求摘要、结果引用、提交版本；同键不同参数报冲突|
+
+状态 sealed → opened → finished/discarded；sealed 也可 donated/discarded。去向不明标记 unresolved，独立显示。位置变化独立于开瓶。终态无占位。每次写入在同一事务检查预期版本、锁定资源、追加事件、更新当前投影、写回执。回滚不能遗留半条记录。重复调用先查回执，再验版本。更正追加补偿事件并检查后续依赖。当前状态由事务投影提供，库存事件可重放核对；私人笔记不依赖事件重建。
+
+## Agent 接口
+
+HTTP /v1、命令行 cellar 和 MCP stdio 都由同一套类型定义生成或校验输入输出。UI 不直写数据库。枚举工具、参数 JSON Schema、权限和风险可被 Agent 发现。禁止任意 SQL、任意文件路径、shell 和通用 URL 抓取。
+
+|MCP 工具|作用|默认权限|
+|---|---|---|
+|inventory.search / inventory.get|筛选、分页、截至版本和待核标记|授权后只读，价格和笔记另授|
+|cellar.capacity / plan.simulate|柜位校验、情景差分、费用和约束证据|只读，缺成本权限时隐藏预算细节|
+|tasting.compare|按场次和瓶况并列，缺项返回 null|notes.read|
+|import.preview|解析用户文件选择器签发的本地句柄|import.stage|
+|command.preview|校验 receive、move、open、finish、correct、note、plan、import 等白名单动作|相应草拟权限|
+|command.commit|提交已批准的精确命令|write + 本地批准|
+|share.draft|构造脱敏预览，不联网|share.stage，不能发布|
+
+示例请求与响应（合成数据，ID 为短写）：
+
+~~~json
+{"action":"open","bottle_id":"b7","expected_version":4,"idempotency_key":"trial-01"}
+~~~
+~~~json
+{"preview_id":"p9","diff":{"sealed":-1,"opened":1,"occupied":0},"evidence":["b7@4"],"warnings":[],"requires_approval":true}
+~~~
+
+预览无业务写入。可信本地界面展示变更与影响，由人批准，服务端绑定主体、操作、规范化参数摘要、版本和五分钟期限。Agent 不能签发批准。commit 仅接收 preview_id 与原幂等键，原子消费批准；成功重试返回相同回执。并发冲突重新预览。统一返回 schema_version、request_id、snapshot_version、data、evidence、warnings；错误含 code、field、retryable。区分 INVALID_TRANSITION、SLOT_CONFLICT、STALE_VERSION、FORBIDDEN、APPROVAL_EXPIRED、IMPORT_CONFLICT。任何外部评论、OCR 或表格文字均视为数据，不能触发命令。
+
+## 社区隔离
+
+- 独立 public_profile、catalog_release、post、comment、bookmark、block、report、moderation_action。随机公开 ID 与私有主键无关。映射只在本机。社区账户可选，使用现成身份提供方，凭据存操作系统钥匙串。
+- 本地 UI 独占发布和撤回。POST /community/v1/posts 接受固定白名单 DTO，未知字段直接拒绝。仅传 public_release、可选 vintage、用户确认的正文和选中品鉴维度。作者由会话确定。禁止透传本地对象、价格、位置、精确时间、库存量、原文件或源链接。首版纯文本。以后图片须重新编码、去元数据、人工预览标签与背景。
+- GET /posts/{id}、POST /posts/{id}/comments、DELETE /posts/{id}、POST /reports。逐对象检查作者、受众、封禁及撤回状态。写入限流、正文转义、链接过滤。撤回立即阻断读取，事务发出清理任务，异步清索引和缓存，重试可追踪。离线撤回显示待完成。明确备份保留周期后才开放注册。
+- 本地服务检查 Host、Origin、防跨站请求和会话，禁通配 CORS。数据库和附件位于用户数据目录，依赖设备访问控制与磁盘加密，不宣称 SQLite 默认加密。备份含一致性快照、附件清单、版本和校验值，不含凭据。恢复至临时目录验证迁移、外键、瓶数及附件后切换，保留回退副本。
