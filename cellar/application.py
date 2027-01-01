@@ -1,4 +1,6 @@
 import json
+from itertools import groupby, zip_longest
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -28,9 +30,15 @@ def receipt(db, principal, cmd):
             (principal, cmd.idempotency_key),
         ).fetchone()
         if row:
+            verify_receipts(db, infra.events(db))
             if row["digest"] != digest(cmd):
                 raise Error("IDEMPOTENCY_CONFLICT", "idempotency_key")
-            return row["snapshot"], json.loads(row["result"])
+            return outcome(
+                "replayed",
+                row["snapshot"],
+                infra.snapshot(db),
+                infra.decode(row["result"], "INVALID_RECEIPT"),
+            )
 
 
 def plan(db, cmd):
@@ -39,7 +47,7 @@ def plan(db, cmd):
             raise Error("ALREADY_INITIALIZED")
         return [], []
     current = infra.bottles(db)
-    capacity = db.execute("SELECT capacity FROM cabinet").fetchone()[0]
+    capacity = infra.capacity(db)
     if cmd.action == "receive":
         release = next(
             (
@@ -92,9 +100,10 @@ class Service:
             requires_approval=True,
         )
         if preview:
-            return version, proposal
+            return outcome("preview", version, version, proposal)
         expires = monotonic() + 300
-        if self.approve(proposal) is not True:
+        shown = deepcopy(proposal)
+        if self.approve(shown) is not True or shown != proposal:
             raise Error("FORBIDDEN")
         with infra.transaction(path, write=True, init=init) as db:
             cached = receipt(db, actor, cmd)
@@ -145,13 +154,13 @@ class Service:
                     version + 1,
                 ),
             )
-            return version + 1, result
+            return outcome("committed", version + 1, version + 1, result)
 
     def read(self, history=False, verify=False):
         with infra.transaction(self.path) as db:
             version = infra.snapshot(db)
             current = infra.bottles(db)
-            capacity = db.execute("SELECT capacity FROM cabinet").fetchone()[0]
+            capacity = infra.capacity(db)
             if not history:
                 return version, dict(
                     capacity=capacity,
@@ -165,6 +174,7 @@ class Service:
                     replay = replay_events(events, capacity)
                 except (TypeError, KeyError, ValueError, Error):
                     raise Error("REPLAY_MISMATCH") from None
+                verify_receipts(db, events)
                 if replay != {b.id: b for b in current}:
                     raise Error("REPLAY_MISMATCH")
                 result.update(verified=True, counts=counts(replay.values()))
@@ -209,3 +219,91 @@ def replay_events(events, capacity):
             occupied.add(b.slot)
         replay[b.id] = b
     return replay
+
+
+def outcome(kind, version, current, data):
+    return version, dict(
+        data,
+        response_kind=kind,
+        replayed=kind == "replayed",
+        committed_snapshot_version=None if kind == "preview" else version,
+        current_snapshot_version=current,
+        requires_approval=kind == "preview",
+    )
+
+
+def original_command(group, key):
+    first = group[0]
+    kind = first["kind"]
+    payload = first["payload"]
+    if kind != "receive" and len(group) != 1:
+        raise ValueError
+    if kind == "init":
+        if first["bottle_id"] is not None:
+            raise ValueError
+        return Command(kind, key, capacity=payload["capacity"])
+    if kind == "receive":
+        if any(
+            (e["payload"]["wine"], e["payload"]["vintage"], e["payload"]["release_id"])
+            != (payload["wine"], payload["vintage"], payload["release_id"])
+            for e in group
+        ):
+            raise ValueError
+        return Command(
+            kind,
+            key,
+            wine=payload["wine"],
+            vintage=payload["vintage"],
+            slots=tuple(e["payload"]["slot"] for e in group),
+        )
+    destination = None
+    if kind == "move":
+        destination = "outside" if payload["slot"] is None else str(payload["slot"])
+    return Command(
+        kind,
+        key,
+        bottle_id=first["bottle_id"],
+        expected_version=payload["version"] - 1,
+        destination=destination,
+    )
+
+
+def verify_receipts(db, events):
+    # Compare historical totals at each command boundary, never against today's counts.
+    groups = groupby(events, key=lambda e: e["command_id"])
+    rows = db.execute("SELECT * FROM receipt ORDER BY snapshot")
+    state = {}
+    totals = counts([])
+    try:
+        for version, (entry, row) in enumerate(zip_longest(groups, rows), 1):
+            command_id, items = entry
+            group = list(items)
+            if row["snapshot"] != version or row["command_id"] != command_id:
+                raise ValueError
+            cmd = original_command(group, row["key"])
+            cmd.validate()
+            if digest(cmd) != row["digest"]:
+                raise ValueError
+            changed = []
+            for event in group:
+                if event["actor"] != row["principal"] or event["kind"] != cmd.action:
+                    raise ValueError
+                if cmd.action == "init":
+                    continue
+                b = Bottle(**event["payload"])
+                if event["bottle_id"] != b.id:
+                    raise ValueError
+                before = counts([state[b.id]] if b.id in state else [])
+                after = counts([b])
+                for name in totals:
+                    totals[name] += after[name] - before[name]
+                state[b.id] = b
+                changed.append(asdict(b))
+            expected = dict(command_id=command_id, bottles=changed, counts=totals)
+            actual = infra.decode(row["result"], "INVALID_RECEIPT")
+            if json.dumps(actual, sort_keys=True) != json.dumps(
+                expected, sort_keys=True
+            ):
+                raise ValueError
+    except (ValueError, TypeError, KeyError, Error, RecursionError):
+        raise Error("INVALID_RECEIPT") from None

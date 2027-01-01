@@ -66,7 +66,7 @@ class Command:
             if n is not None and (type(n) is not int or not 1 <= n <= 10**9):
                 raise Error("INVALID_INPUT", name)
         if self.destination and not re.fullmatch(
-            "outside|[1-9][0-9]{0,8}", self.destination
+            "outside|1000000000|[1-9][0-9]{0,8}", self.destination
         ):
             raise Error("INVALID_INPUT", "destination")
         if self.action == "receive" and (

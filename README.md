@@ -44,7 +44,9 @@ cellar --help
 )
 ```
 
-每格一瓶，年份接受四位年份、NV 或默认 unknown。list 包含终态，held、sealed、occupied 分别统计持有、未开和占位，示例依次得到 (2,2,2)、(2,1,2)、(2,1,1)、(1,1,1)。移动到柜内使用 --to 1 等格号。每个新操作使用新键，重试原请求沿用原键和原参数，返回原回执。STALE_VERSION 后重新查询并核对变更。history --verify 比较重放和当前逐瓶投影，不提供防篡改保证。
+每格一瓶，年份接受四位年份、NV 或默认 unknown。list 包含终态，held、sealed、occupied 分别统计持有、未开和占位，示例依次得到 (2,2,2)、(2,1,2)、(2,1,1)、(1,1,1)。移动到柜内使用 --to 1 等格号。每个新操作使用新键，重试原请求沿用原键和原参数，返回原回执。即使加 --preview，已提交的键也会返回 data.response_kind=replayed 和原 counts，committed_snapshot_version 是历史版本，current_snapshot_version 是当前版本。当前数量请查 list。STALE_VERSION 后重新查询并核对变更。history --verify 核对逐瓶投影、命令摘要、事件与历史回执，不提供防篡改保证。
+
+锁等待超时返回 DATABASE_BUSY，可稍后原键重试。遇到 INVALID_RECEIPT、CORRUPT_STORAGE 或 REPLAY_MISMATCH 时请停止写入，保留库副本并检查。错误详情与本机审批范围见[本地契约](docs/architecture.md)。本轮沿用数据库版本 1，无需转换。
 
 ### 迁移与回退
 
@@ -52,7 +54,7 @@ cellar --help
 
 ### 离线测试与依赖
 
-`python -m unittest discover -s tests -v` 与 pytest 运行同一套用例。CI 检出后在独立 Linux 网络命名空间执行，无需下载测试依赖。测试和 CLI 子进程通过审计钩子阻断 socket 操作。批准替身只存在于测试代码。
+`python -m unittest discover -s tests -v` 与 pytest 运行同一套用例。核心 CI 检出后在独立 Linux 网络命名空间执行，无需下载测试依赖。打包任务先准备 Python 3.9 / 3.12 和锁定依赖，再断网运行 pytest、构建 wheel、全新安装，并用 tests/installed_cli.py 在仓库外做伪终端验证。测试和 CLI 子进程通过审计钩子阻断 socket 操作。批准替身只存在于测试代码。
 
 requirements-dev.txt 锁定构建工具 setuptools（MIT）、wheel（MIT），测试工具 pytest、pluggy、iniconfig、exceptiongroup、tomli（MIT），版本解析 packaging（Apache-2.0 或 BSD-2-Clause）、语法高亮 Pygments（BSD-2-Clause）与类型兼容 typing_extensions（PSF-2.0）。
 

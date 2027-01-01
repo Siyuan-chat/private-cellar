@@ -76,3 +76,9 @@ HTTP /v1、命令行 cellar 和 MCP stdio 都由同一套类型定义生成或�
 ## M0 本地契约
 
 单柜，标准瓶，每瓶一格。正整数格号从 1 开始，outside 表示柜外。Command 使用 action、idempotency_key 和按动作限定的字段。expected_version 是单瓶版本，预览另绑定全库 snapshot_version（每次提交加一）。init 是版本 1。相同主体和键重试返回原提交数据和版本。审批只在本地进程内存有效，交互期间不持写锁。history --verify 从空投影按 sequence 重放逐瓶事件。M1 需在可信进程内管理预览 ID、身份、读授权与批准，不能把本地终端适配器暴露给远端。
+
+### M0 回执核对与审批边界
+
+写命令的 data.response_kind 为 preview、committed 或 replayed。snapshot_version 对应返回数据版本，current_snapshot_version 是本次读取时的库版本。重复预览已提交的键返回 replayed，counts 属于 committed_snapshot_version，当前库存用 list 查询。只有 preview 需要确认。独立 --preview 是一次性试算，不能作为批准提交。最终交互展示的完整提案绑定本机主体、命令、瓶、键和库版本，五分钟后失效。任何并发提交都可能使提案过期。同键同主体成功重试只读回执。M0 的本地操作系统账户是信任边界，TTY 不能证明操作者是人。不得向 Agent 开放终端或审批回调。跨入口身份认证、权限矩阵与可跨请求消费的审批留待 M1。
+
+history --verify 核对每个命令的事件分组、主体、请求摘要、连续快照、回执结果和逐瓶投影。保留 schema 1。DATABASE_BUSY 稍后可原键重试，STALE_VERSION 与 APPROVAL_EXPIRED 须重新预览确认，INVALID_RECEIPT、CORRUPT_STORAGE 和 REPLAY_MISMATCH 须停止写入并检查本地副本。

@@ -1,8 +1,11 @@
 import json
+
 import sqlite3
 from contextlib import contextmanager, closing
 from pathlib import Path
 from .domain import Bottle, Error
+
+BUSY_TIMEOUT = 2.0
 
 
 @contextmanager
@@ -17,7 +20,10 @@ def transaction(path, write=False, init=False):
     mode = "rwc" if init and write else "rw" if write else "ro"
     with closing(
         sqlite3.connect(
-            path.absolute().as_uri() + "?mode=" + mode, uri=True, isolation_level=None
+            path.absolute().as_uri() + "?mode=" + mode,
+            timeout=BUSY_TIMEOUT,
+            uri=True,
+            isolation_level=None,
         )
     ) as db:
         db.row_factory = sqlite3.Row
@@ -67,6 +73,23 @@ def save(db, b):
 
 def events(db):
     return [
-        dict(row, payload=json.loads(row["payload"]))
+        dict(row, payload=decode(row["payload"]))
         for row in db.execute("SELECT * FROM event ORDER BY sequence")
     ]
+
+
+def decode(raw, code="CORRUPT_STORAGE"):
+    try:
+        obj = json.loads(raw)
+        if not isinstance(obj, dict):
+            raise ValueError
+        return obj
+    except (ValueError, TypeError, RecursionError):
+        raise Error(code) from None
+
+
+def capacity(db):
+    rows = db.execute("SELECT capacity FROM cabinet").fetchall()
+    if len(rows) != 1 or type(rows[0][0]) is not int or not 1 <= rows[0][0] <= 10**9:
+        raise Error("CORRUPT_STORAGE")
+    return rows[0][0]

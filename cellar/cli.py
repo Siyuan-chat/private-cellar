@@ -85,6 +85,12 @@ def main():
             ],
         )
     except (Error, sqlite3.Error, OSError, KeyboardInterrupt) as exc:
+        if isinstance(exc, sqlite3.Error):
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code in (5, 6) or "locked" in str(exc):
+                exc = Error("DATABASE_BUSY")
+            elif code in (11, 26) or "not a database" in str(exc):
+                exc = Error("CORRUPT_STORAGE")
         if not isinstance(exc, Error):
             exc = Error(
                 "CANCELLED" if isinstance(exc, KeyboardInterrupt) else "STORAGE_ERROR"
@@ -92,7 +98,8 @@ def main():
         response["error"] = dict(
             code=exc.code,
             field=exc.field,
-            retryable=exc.code in ("STALE_VERSION", "APPROVAL_EXPIRED"),
+            retryable=exc.code
+            in ("STALE_VERSION", "APPROVAL_EXPIRED", "DATABASE_BUSY"),
         )
     print(
         json.dumps(
