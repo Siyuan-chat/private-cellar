@@ -143,7 +143,15 @@ class Client:
 
 
 class LocalService(Authority):
-    def __init__(self, path, vault=None, *, create=False, clock=monotonic):
+    def __init__(
+        self,
+        path,
+        vault=None,
+        *,
+        create=False,
+        clock=monotonic,
+        revoke_all_on_recovery=False,
+    ):
         if vault is None:
             from .vault import SystemVault
 
@@ -153,6 +161,7 @@ class LocalService(Authority):
         self.file_id = self.identity()
         self.generation = app.uid()
         self.work = Lock()
+        self.retired = {}
         self.active = {}
         self.status = {}
         with infra.transaction(self.path, write=True) as (db, _):
@@ -164,7 +173,48 @@ class LocalService(Authority):
                         "SELECT 1 FROM receipt WHERE principal LIKE 'svc1/%'"
                     ).fetchone()
                 )
-        super().__init__(self.path, cabinet, vault, create, clock)
+        super().__init__(
+            self.path, cabinet, vault, create, clock, revoke_all_on_recovery
+        )
+
+    def retire(self, p, status):
+        self.active.pop(p.key, None)
+        self.status.pop(p.id, None)
+        if status != "committed":
+            self.retired[p.key] = (
+                digest(p.cmd),
+                dict(
+                    operation_id=p.id,
+                    preview_id=p.id,
+                    status=status,
+                    action=p.cmd.action,
+                    requires_owner_action=False,
+                ),
+            )
+
+    def sweep(self):
+        super().sweep()
+        for p in list(self.active.values()):
+            if self.status[p.id] == "pending" and self.clock() >= p.deadline:
+                self.retire(p, "expired")
+
+    def invalidate(self, client_id):
+        super().invalidate(client_id)
+        for p in list(self.active.values()):
+            if p.grant.client_id == client_id and self.status[p.id] == "pending":
+                self.retire(p, "invalidated")
+
+    def close(self):
+        with self.work, self.lock:
+            super().close()
+            for mapping in (
+                self.active,
+                self.status,
+                self.retired,
+                self.offers,
+                self.tickets,
+            ):
+                mapping.clear()
 
     def identity(self):
         st = self.path.stat()
@@ -242,8 +292,7 @@ class LocalService(Authority):
                         (g.actor, key, operation_id),
                     ).fetchone()
                     if row:
-                        if self.status.get(operation_id) == "unknown":
-                            self.status[operation_id] = "committed"
+                        self.retired.pop((g.actor, key), None)
                         return filtered(
                             app.outcome(
                                 "replayed",
@@ -253,6 +302,11 @@ class LocalService(Authority):
                             )[1],
                             g,
                         )
+                    retired = self.retired.get((g.actor, key))
+                    if retired and retired[1]["operation_id"] == operation_id:
+                        if retired[1]["status"] == "unknown":
+                            retired[1]["status"] = "invalidated"
+                        return retired[1].copy()
                     p = self.active.get((g.actor, key))
                     require(p and p.id == operation_id, "RESULT_UNAVAILABLE")
                     return self.summary(p, infra.snapshot(db))
@@ -273,12 +327,15 @@ class LocalService(Authority):
                 self.status[p.id] = "invalidated"
         if self.status[p.id] == "unknown":
             self.status[p.id] = "invalidated"
+        status = self.status[p.id]
+        if status != "pending":
+            self.retire(p, status)
         return dict(
             operation_id=p.id,
             preview_id=p.id,
-            status=self.status[p.id],
+            status=status,
             action=p.cmd.action,
-            requires_owner_action=self.status[p.id] == "pending",
+            requires_owner_action=status == "pending",
         )
 
     def propose(self, db, g, cmd, current, capacity, refresh, request_id):
@@ -293,9 +350,20 @@ class LocalService(Authority):
         cmd.validate()
         cached = app.receipt(db, g.actor, cmd)
         if cached:
+            self.retired.pop((g.actor, cmd.idempotency_key), None)
             return filtered(cached[1], g)
         version = infra.snapshot(db)
-        old = self.active.get((g.actor, cmd.idempotency_key))
+        key = (g.actor, cmd.idempotency_key)
+        old = self.active.get(key)
+        previous = self.retired.get(key)
+        if previous:
+            require(previous[0] == digest(cmd), "IDEMPOTENCY_CONFLICT")
+            require(refresh, "PREVIEW_MISMATCH")
+        if not old:
+            require(
+                len(self.active) < 64
+                and (previous or len(self.active) + len(self.retired) < 4096)
+            )
         if old:
             require(digest(old.cmd) == digest(cmd), "IDEMPOTENCY_CONFLICT")
             view = self.summary(old, version)
@@ -319,7 +387,8 @@ class LocalService(Authority):
             self.generation,
         )
         if old:
-            self.status.pop(old.id)
+            self.status.pop(old.id, None)
+        self.retired.pop(p.key, None)
         self.active[p.key] = p
         self.status[p.id] = "pending"
         return self.summary(p, version)
@@ -327,11 +396,16 @@ class LocalService(Authority):
     def find(self, owner, operation):
         self.owner_only(owner)
         p = next((p for p in self.active.values() if p.id == operation), None)
+        if not p and any(
+            v["operation_id"] == operation and v["status"] == "expired"
+            for _, v in self.retired.values()
+        ):
+            raise Error("APPROVAL_EXPIRED")
         require(p, "PREVIEW_NOT_FOUND")
         self.current(p.grant)
         if self.status[p.id] == "pending" and self.clock() >= p.deadline:
-            self.status[p.id] = "expired"
-        require(self.status[p.id] != "expired", "APPROVAL_EXPIRED")
+            self.retire(p, "expired")
+            raise Error("APPROVAL_EXPIRED")
         require(self.status[p.id] == "pending", "PREVIEW_MISMATCH")
         return p
 
@@ -371,7 +445,9 @@ class LocalService(Authority):
                     self.status[p.id] = (
                         "rejected" if action == "reject" else "cancelled"
                     )
-                    return self.status[p.id]
+                    status = self.status[p.id]
+                    self.retire(p, status)
+                    return status
                 self.status[p.id] = "executing"
             try:
                 with self.verified(True) as (db, (current, capacity, _)):
@@ -409,3 +485,6 @@ class LocalService(Authority):
                 if isinstance(exc, (sqlite3.Error, OSError)):
                     raise Error(error_response(exc)["code"]) from None
                 raise
+            finally:
+                with self.lock:
+                    self.retire(p, self.status[p.id])

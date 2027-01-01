@@ -40,6 +40,13 @@ class ApprovalTests(unittest.TestCase):
         self.addCleanup(self.s.close)
         self.o = self.s.unlock()
 
+    def entry(self):
+        return next(
+            row
+            for row in self.s.registrations(self.o)
+            if row["client_id"] == self.cred.client_id
+        )
+
     def pair(self, scopes=SCOPES):
         offer = self.s.offer(self.o, scopes)
         ticket = self.s.authorize(self.o, offer)
@@ -192,6 +199,7 @@ class ApprovalTests(unittest.TestCase):
             self.approve(p)
         self.s.close()
         self.start()
+        self.s.confirm_registration(self.o, self.entry())
         self.agent = self.s.connect(self.cred)
         with self.assertRaises(Error):
             self.approve(p)
@@ -218,6 +226,7 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(child.returncode, 43)
             p = json.loads(child.stdout)
             self.start()
+            self.s.confirm_registration(self.o, self.entry())
             self.agent = self.s.connect(self.cred)
             saved = state(self.path)
             if stage == "before":
@@ -302,11 +311,132 @@ class ApprovalTests(unittest.TestCase):
             self.s.close()
             if copy:
                 self.start()
+                self.s.confirm_registration(self.o, self.entry())
                 self.agent = self.s.connect(self.cred)
                 with self.assertRaises(Error):
                     self.approve(p)
         with self.assertRaises(Error):
             self.start()
+
+    def test_revoke_before_marker(self):
+        p = self.pending()
+        with (
+            patch.object(Path, "touch", side_effect=OSError),
+            self.assertRaisesRegex(Error, "STORAGE_ERROR"),
+        ):
+            self.s.revise(self.o, self.cred.client_id)
+        with self.assertRaises(Error):
+            self.approve(p)
+        with self.assertRaises(Error):
+            self.agent.call("list")
+        self.s.close()
+        with self.assertRaises(Error):
+            self.start()
+        self.assertEqual(state(self.path), self.before)
+
+    def test_first_write_unavailable(self):
+        with (
+            patch("os.write", side_effect=OSError("private")),
+            self.assertRaisesRegex(Error, "^STORAGE_ERROR$"),
+        ):
+            self.s.revise(self.o, self.cred.client_id)
+        with self.assertRaises(Error):
+            self.agent.call("list")
+        self.s.close()
+        self.start()
+        with self.assertRaises(Error):
+            self.s.connect(self.cred)
+        with self.assertRaises(Error):
+            self.s.reconnect(self.o, self.cred.client_id)
+        with self.assertRaises(Error):
+            self.s.confirm_registration(self.agent, self.entry())
+        self.s.revise(self.o, self.cred.client_id)
+        self.s.close()
+        self.start()
+        with self.assertRaises(Error):
+            self.s.confirm_registration(self.o, self.entry())
+
+    def test_AUTH_F02_to_F08(self):
+        self.cli.execute(replace(CMD, slots=(4,)))
+        self.before = state(self.path)
+        for fault in ("marker_sync", "temporary", "replace", "replace_sync", "cleanup"):
+            with self.subTest(fault=fault):
+                p = self.pending()
+                if fault.endswith("sync"):
+                    failure = patch.object(
+                        self.s,
+                        "sync_directory",
+                        side_effect=([None] if fault == "replace_sync" else [])
+                        + [OSError()],
+                    )
+                elif fault == "temporary":
+                    failure = patch(
+                        "cellar.identity.write_registry", side_effect=OSError()
+                    )
+                else:
+                    failure = patch.object(
+                        Path,
+                        "unlink" if fault == "cleanup" else "replace",
+                        side_effect=OSError(),
+                    )
+                with failure, self.assertRaisesRegex(Error, "STORAGE_ERROR"):
+                    self.s.revise(self.o, self.cred.client_id)
+                with self.assertRaises(Error):
+                    self.agent.call("list")
+                self.s.close()
+                with self.assertRaises(Error):
+                    self.start()
+                self.s = LocalService(
+                    self.path, self.vault, revoke_all_on_recovery=True
+                )
+                self.addCleanup(self.s.close)
+                self.o = self.s.unlock()
+                with self.assertRaises(Error):
+                    self.approve(p)
+                with self.assertRaises(Error):
+                    self.s.connect(self.cred)
+                self.assertEqual(state(self.path), self.before)
+                self.cred, self.agent = self.pair()
+
+    def test_pending_limit_and_stale_refresh(self):
+        for i in range(64):
+            self.pending(replace(CMD, idempotency_key=str(i)))
+        with self.assertRaises(Error):
+            self.pending()
+        self.cli.execute(replace(CMD, slots=(4,)))
+        self.pending(replace(CMD, idempotency_key="0"), refresh=True)
+        self.now = 301
+        self.pending()
+        self.assertEqual(len(self.s.active), 1)
+
+    def test_memory(self):
+        p = self.pending()
+        b = self.approve(p)["bottles"][0]
+        self.assertFalse(self.s.active)
+        cmd = Command("open", "a", bottle_id=b["id"], expected_version=1)
+        for i in range(10):
+            q = self.pending(replace(cmd, idempotency_key=str(i)))
+            self.s.decide(self.o, q, "reject")
+        self.assertFalse(self.s.active)
+        self.assertFalse(self.s.status)
+        q = self.pending(cmd)
+        self.s.offer(self.o)
+        self.s.authorize(self.o, self.s.offer(self.o))
+        self.now = 310
+        self.lookup(p)
+        self.assertFalse(self.s.active or self.s.offers or self.s.tickets)
+        with self.assertRaises(Error):
+            self.pending(cmd)
+        with self.assertRaisesRegex(Error, "CONFLICT"):
+            self.pending(replace(cmd, expected_version=2))
+        self.pending(cmd, refresh=True)
+        with self.assertRaises(Error):
+            self.approve(q)
+        self.s.revise(self.o, self.cred.client_id)
+        self.assertFalse(self.s.active)
+        self.now = 901
+        self.s.unlock()
+        self.assertEqual(len(self.s.sessions), 1)
 
     def test_registry_and_logout(self):
         p = self.pending()
@@ -314,17 +444,16 @@ class ApprovalTests(unittest.TestCase):
         with self.assertRaises(Error):
             self.approve(p)
         self.o = self.s.unlock()
-        self.assertEqual(
-            self.s.registrations(self.o)[0]["client_id"], self.cred.client_id
-        )
+        self.assertEqual(self.entry()["client_id"], self.cred.client_id)
         self.assertNotIn(self.cred.secret, self.s.file.read_text())
         self.assertNotIn(self.cred.secret, repr(self.cred))
         self.s.close()
         self.start()
+        self.s.confirm_registration(self.o, self.entry())
         self.agent = self.s.reconnect(self.o, self.cred.client_id)
         self.assertEqual(self.agent.call("list")["bottles"], [])
         with patch.object(Path, "replace", side_effect=OSError):
-            with self.assertRaises(OSError):
+            with self.assertRaisesRegex(Error, "STORAGE_ERROR"):
                 self.s.revise(self.o, self.cred.client_id)
         with self.assertRaises(Error):
             self.agent.call("list")
@@ -441,6 +570,7 @@ from cellar.identity import Credential
 path,vault,cred=json.load(sys.stdin)
 s=LocalService(Path(path),vault)
 o=s.unlock()
+s.confirm_registration(o,s.registrations(o)[0])
 a=s.connect(Credential(**cred))
 p=s.inspect(o,a.call("preview",command=Command("receive","r",wine="合成",vintage="NV",slots=(1,2)))["operation_id"])
 print(json.dumps(p),flush=True)

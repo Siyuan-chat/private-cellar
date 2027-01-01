@@ -57,14 +57,21 @@ class Grant:
     scopes: frozenset
 
 
+def write_registry(stream, record):
+    stream.write(record)
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
 class Authority:
-    def __init__(self, path, cabinet, vault, create, clock):
+    def __init__(self, path, cabinet, vault, create, clock, recover=False):
         valid_id(cabinet)
         self.clock = clock
         self.cabinet = cabinet
         self.vault = vault
         self.lock = RLock()
         self.pid = os.getpid()
+        self.confirmed = set()
         self.sessions = {}
         self.tickets = {}
         self.offers = {}
@@ -82,7 +89,11 @@ class Authority:
         self.handle = (root / "lock").open("a")
         try:
             fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            require(not self.marker.exists())
+            dirty = os.fstat(self.handle.fileno()).st_size != 0 or self.marker.exists()
+            require(
+                (not dirty and recover is False)
+                or (dirty and recover is True and not create)
+            )
             if create:
                 require(not self.file.exists())
                 self.owner = uid()
@@ -96,6 +107,17 @@ class Authority:
                 valid_id(self.owner)
                 self.clients = data["clients"]
                 self.secret = vault[self.owner]
+                if recover:
+                    require(
+                        len(self.secret) == 64
+                        and self.file.read_text() == self.record()
+                    )
+                    for row in self.clients.values():
+                        row.update(
+                            active=False, revision=row["revision"] + 1, scopes=[]
+                        )
+                    self.save(recovery=True)
+                    self.clear_fence()
             self.live()
         except BaseException as exc:
             self.handle.close()
@@ -110,17 +132,20 @@ class Authority:
         ).hex()
         return canonical(dict(body, tag=tag))
 
-    def save(self):
+    def clear_fence(self):
+        fd = self.handle.fileno()
+        os.ftruncate(fd, 0)
+        os.fsync(fd)
+
+    def save(self, recovery=False):
         self.disabled = True
-        self.marker.touch(exist_ok=False)
+        self.marker.touch(exist_ok=recovery)
         self.sync_directory()
         tmp = self.file.with_name(uid())
         with os.fdopen(
             os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
         ) as stream:
-            stream.write(self.record())
-            stream.flush()
-            os.fsync(stream.fileno())
+            write_registry(stream, self.record())
         tmp.replace(self.file)
         self.sync_directory()
         self.marker.unlink()
@@ -134,7 +159,15 @@ class Authority:
         finally:
             os.close(fd)
 
+    def sweep(self):
+        now = self.clock()
+        for mapping in (self.sessions, self.tickets, self.offers):
+            for key, (_, end) in list(mapping.items()):
+                if now >= end:
+                    del mapping[key]
+
     def live(self):
+        self.sweep()
         require(
             not self.handle.closed and not self.disabled and os.getpid() == self.pid
         )
@@ -214,6 +247,7 @@ class Authority:
                 verifier=hashlib.sha256(cred.secret.encode()).hexdigest(),
             )
             self.save()
+            self.confirmed.add(cred.client_id)
             return cred
 
     def registrations(self, owner):
@@ -229,6 +263,11 @@ class Authority:
                 for k, row in self.clients.items()
             ]
 
+    def confirm_registration(self, owner, entry):
+        with self.lock:
+            require(entry in self.registrations(owner) and entry["active"])
+            self.confirmed.add(entry["client_id"])
+
     def logout(self, owner):
         with self.lock:
             self.owner_only(owner)
@@ -241,6 +280,7 @@ class Authority:
             self.live()
             require(type(cred) is Credential and type(cred.secret) is str)
             valid_id(cred.client_id)
+            require(cred.client_id in self.confirmed)
             row = self.clients.get(cred.client_id)
             require(
                 row
@@ -268,9 +308,29 @@ class Authority:
             require(row and row["active"])
             new = frozenset(scopes or ())
             require(new <= SCOPES)
-            row.update(
-                revision=row["revision"] + 1,
-                active=scopes is not None,
-                scopes=sorted(new),
-            )
-            self.save()
+            # Fence restart before mutating permissions, even if directory
+            # entry creation subsequently fails (e.g. quota exhausted).
+            self.disabled = True
+            try:
+                fd = self.handle.fileno()
+                require(os.write(fd, b"!") == 1, "STORAGE_ERROR")
+                os.fsync(fd)
+                row.update(
+                    revision=row["revision"] + 1,
+                    active=scopes is not None,
+                    scopes=sorted(new),
+                )
+                self.save()
+                self.clear_fence()
+            except BaseException as exc:
+                self.disabled = True
+                if isinstance(exc, OSError):
+                    raise Error("STORAGE_ERROR") from None
+                raise
+            finally:
+                self.invalidate(client_id)
+
+    def invalidate(self, client_id):
+        for token, (grant, _) in list(self.sessions.items()):
+            if grant and grant.client_id == client_id:
+                del self.sessions[token]
