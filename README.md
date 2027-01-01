@@ -1,8 +1,8 @@
 # Private Cellar
 
-An agent-native, local-first wine cellar manager. Design stage. No runnable release yet.
+An agent-native, local-first wine cellar manager. M0 offline CLI.
 
-私人酒窖管理工具。记录每一瓶的去向，安排季度采购和长期陈年，在自己决定的范围内分享品鉴体验。当前仓库提供开发规格，尚无可运行版本。
+私人酒窖管理工具。记录每一瓶的去向，安排季度采购和长期陈年，在自己决定的范围内分享品鉴体验。当前可运行范围为 M0 单柜库存 CLI。采购、品鉴、导入与交流仍是设计。
 
 ## 从这里开始
 
@@ -12,6 +12,49 @@ An agent-native, local-first wine cellar manager. Design stage. No runnable rele
 |[架构设计](docs/architecture.md)|数据模型、事务、CLI / HTTP / MCP、授权与社区隔离|
 |[迁移规范](docs/import.md)|从年度计划和季度实盘工作簿导入、去重与对账|
 |[Codex 开发入口](AGENTS.md)|M0–M4 任务顺序、测试与交付标准|
+
+## M0 安装与验收
+
+使用 macOS 或 Linux、Python 3.9+（建议 3.12）、SQLite 3.24+。运行时只用标准库。首次准备构建和测试依赖需要包源，离线时可指定已备好的 wheel 目录。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pip install --no-index --no-build-isolation .
+python -m pytest -q
+cellar --help
+```
+
+以下在临时 HOME 下运行，退出子 shell 后恢复原环境。每次写入先核对终端预览，再输入 YES。单独使用 --preview 不创建业务记录，正式提交时重新生成预览和新瓶编号。命令的 JSON 输出在 stdout，提示在 stderr。管道输入不能批准。
+
+```sh
+(
+  set -e
+  export HOME="$(mktemp -d)"
+  cellar init --capacity 2 --key demo-init
+  cellar receive --wine 虚构星谷 --vintage NV --slots 1 2 --key demo-r --preview
+  cellar receive --wine 虚构星谷 --vintage NV --slots 1 2 --key demo-r
+  bottle=$(cellar list --json | python -c 'import json,sys; print(json.load(sys.stdin)["data"]["bottles"][0]["id"])')
+  cellar open "$bottle" --expected-version 1 --key demo-o
+  cellar move "$bottle" --expected-version 2 --to outside --key demo-m
+  cellar finish "$bottle" --expected-version 3 --key demo-f
+  cellar list --json
+  cellar history --verify --json
+)
+```
+
+每格一瓶，年份接受四位年份、NV 或默认 unknown。list 包含终态，held、sealed、occupied 分别统计持有、未开和占位，示例依次得到 (2,2,2)、(2,1,2)、(2,1,1)、(1,1,1)。移动到柜内使用 --to 1 等格号。每个新操作使用新键，重试原请求沿用原键和原参数，返回原回执。STALE_VERSION 后重新查询并核对变更。history --verify 比较重放和当前逐瓶投影，不提供防篡改保证。
+
+### 迁移与回退
+
+在正常 HOME 下用 `cellar init --capacity 2 --key first-init` 创建 ~/.private-cellar/ 下的 cellar.sqlite3，首次迁移与初始回执原子提交。已有库请直接 list，不支持自动降级或覆盖。SQLite 未加密，依赖设备访问控制。回退前停止所有进程，将数据目录整体移到本地受保护位置保留，若有旧副本则恢复原目录，切回旧代码并重建虚拟环境。M0 之前没有数据库版本，无逆向迁移。不要把数据目录放进仓库。
+
+### 离线测试与依赖
+
+`python -m unittest discover -s tests -v` 与 pytest 运行同一套用例。CI 检出后在独立 Linux 网络命名空间执行，无需下载测试依赖。测试和 CLI 子进程通过审计钩子阻断 socket 操作。批准替身只存在于测试代码。
+
+requirements-dev.txt 锁定构建工具 setuptools（MIT）、wheel（MIT），测试工具 pytest、pluggy、iniconfig、exceptiongroup、tomli（MIT），版本解析 packaging（Apache-2.0 或 BSD-2-Clause）、语法高亮 Pygments（BSD-2-Clause）与类型兼容 typing_extensions（PSF-2.0）。
 
 ## 协作
 

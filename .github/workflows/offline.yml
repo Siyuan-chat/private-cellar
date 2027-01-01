@@ -1,0 +1,13 @@
+name: Offline inventory
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  m0:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run standard library suite without network
+        run: sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" python3 -m unittest discover -s tests -v
