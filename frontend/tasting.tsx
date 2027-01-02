@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { Bottle, Call, message } from "./src";
 import type { Catalog } from "./catalog";
 
@@ -79,6 +79,7 @@ export function Journal({
     [busy, wait] = useState(false),
     [error, fail] = useState(""),
     [photos, show] = useState<Record<string, string>>({});
+  const attempt = useRef<{ body: string; key: string }>();
   const byId = new Map(all.map((b) => [b.id, b]));
   const describe = (id: string) => {
     const b = byId.get(id)!;
@@ -121,16 +122,31 @@ export function Journal({
     fail("");
     try {
       if (action === "preview" && draft) {
-        const command = {
+        const payload = {
           action: del ? "tasting_delete" : "tasting",
-          request_key: crypto.randomUUID(),
-          ...(del ? { id: draft.id } : draft),
+
+          ...(del
+            ? { id: draft.id }
+            : {
+                id: draft.id,
+                title: draft.title,
+                day: draft.day,
+                entries: draft.entries,
+              }),
         };
-        const p = await api<Preview>("owner/catalog/preview", {
-          revision: c.revision,
-          snapshot_version: c.snapshot_version,
-          command,
-        });
+        const body = JSON.stringify(payload);
+        if (attempt.current?.body !== body)
+          attempt.current = { body, key: crypto.randomUUID() };
+        const command = { ...payload, request_key: attempt.current.key };
+        const p = await api<Preview | { id: string; revision: number }>(
+          "owner/catalog/preview",
+          {
+            revision: c.revision,
+            snapshot_version: c.snapshot_version,
+            command,
+          },
+        );
+        if ("revision" in p) return done();
         deleting(del);
         stage(p);
       } else if (preview) {
@@ -422,6 +438,7 @@ export function Journal({
           )}
           <button
             onClick={() => {
+              attempt.current = undefined;
               set(undefined);
               fail("");
             }}

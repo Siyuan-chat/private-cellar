@@ -41,6 +41,172 @@ class Catalog(loopback.Loopback):
             self.path_api + "/approve", self.o, dict(id=p["id"], digest=p["digest"])
         )
 
+    def journal_case(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (3, 4), "blue").save(buf, "PNG")
+        return dict(
+            action="tasting",
+            id=None,
+            request_key="alpha",
+            day="2026-06-06",
+            title="Demo",
+            entries=[
+                dict(
+                    id=None,
+                    bottle=self.ids[0],
+                    fields=dict(notes="sample"),
+                    photo=base64.b64encode(buf.getvalue()).decode(),
+                    stock="none",
+                )
+            ],
+        )
+
+    def test_tasting_binding(self):
+        import sqlite3
+        from contextlib import closing
+        from cellar.schema import copy_verified
+        from cellar.domain import Error
+
+        from hashlib import sha256
+        from cellar.identity import canonical
+        from cellar.application import uid
+
+        cmd = self.journal_case()
+        start = self.read()
+        saved = self.apply(**cmd)
+        legacy = sha256(
+            canonical(
+                [
+                    saved["id"],
+                    dict(
+                        command=cmd,
+                        revision=start["revision"],
+                        snapshot_version=start["snapshot_version"],
+                    ),
+                ]
+            ).encode()
+        ).hexdigest()
+        self.apply(action="tasting_delete", id=saved["id"], request_key="remove")
+        c = self.read()
+        body = dict(
+            command=cmd, revision=c["revision"], snapshot_version=c["snapshot_version"]
+        )
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            other = uid()
+            cabinet = db.execute("SELECT id FROM cabinet").fetchone()[0]
+            for table, col, value in [
+                ("operation_record", "digest", legacy),
+                (
+                    "tasting_record",
+                    "actor",
+                    "/".join(("svc1", cabinet, other, other, other)),
+                ),
+                ("tasting_record", "request_key", "beta"),
+                (
+                    "tasting_record",
+                    "actor",
+                    db.execute("select actor from tasting_record")
+                    .fetchone()[0]
+                    .replace("svc1/", "svc2/"),
+                ),
+                ("tasting_record", "digest", "0" * 64),
+                ("operation_record", "digest", "1" * 64),
+                ("operation_record", "action", "tasting_delete"),
+            ]:
+                with self.subTest(field=table + "." + col):
+                    old = db.execute(
+                        f"SELECT {col} FROM {table} WHERE id=?", (saved["id"],)
+                    ).fetchone()[0]
+                    sql = f"UPDATE {table} SET {col}=? WHERE id=?"
+                    db.execute(sql, (value, saved["id"]))
+                    try:
+                        before = self.path.read_bytes()
+                        target = self.path.with_suffix(".invalid")
+                        with self.assertRaisesRegex(Error, "CORRUPT_STORAGE"):
+                            copy_verified(self.path, target)
+                        self.assertFalse(target.exists())
+                        self.assertEqual(
+                            self.call(self.path_api + "/preview", self.o, body, 503),
+                            "CORRUPT_STORAGE",
+                        )
+                        self.assertEqual(self.path.read_bytes(), before)
+                        db.execute("BEGIN IMMEDIATE")
+                        db.rollback()
+                    finally:
+                        db.execute(sql, (old, saved["id"]))
+        self.assertEqual(self.preview(**cmd), saved)
+        self.assertFalse(self.read()["tastings"])
+        self.apply(**dict(cmd, request_key="retaste"))
+
+    def test_tasting_retry_media(self):
+        import sqlite3
+        from contextlib import closing
+        from unittest.mock import patch
+
+        cmd = self.journal_case()
+        saved = self.apply(**cmd)
+        c = self.read()
+        body = dict(
+            command=cmd, revision=c["revision"], snapshot_version=c["snapshot_version"]
+        )
+
+        def reject(code):
+            before = self.path.read_bytes()
+            for _ in range(2):
+                self.assertEqual(
+                    self.call(self.path_api + "/preview", self.o, body, 503), code
+                )
+            self.assertEqual(self.path.read_bytes(), before)
+
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            for col, bad in [("mime", "image/jpeg"), ("data", b"broken")]:
+                with self.subTest(field=col):
+                    old = db.execute(f"SELECT {col} FROM tasting_photo").fetchone()[0]
+                    db.execute(f"UPDATE tasting_photo SET {col}=?", (bad,))
+                    try:
+                        reject("CORRUPT_STORAGE")
+                    finally:
+                        db.execute(f"UPDATE tasting_photo SET {col}=?", (old,))
+            with patch.dict("sys.modules", {"PIL": None}):
+                reject("MEDIA_VALIDATION_UNAVAILABLE")
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        self.assertEqual(self.preview(**cmd), saved)
+
+    def test_tasting_mixed_rollback(self):
+        import sqlite3
+        from contextlib import closing
+
+        cmd = self.journal_case()
+        a, b = self.ids
+        self.apply(action="place", id=a, location="fridge")
+        e = cmd["entries"][0]
+        self.apply(**dict(cmd, entries=[dict(e, stock="open")]))
+        for mixed in (False, True):
+            entries = [dict(e, stock="finish")]
+            if mixed:
+                entries.append(dict(e, bottle=b, stock="open"))
+            p = self.preview(
+                **dict(cmd, request_key="mixed" + str(mixed), entries=entries)
+            )
+            click = dict(id=p["id"], digest=p["digest"])
+            with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+                db.execute(
+                    "CREATE TRIGGER fail BEFORE INSERT ON tasting_record WHEN (SELECT count(*) FROM tasting_photo)>1 BEGIN SELECT RAISE(ABORT,'fail'); END"
+                )
+                before = list(db.iterdump())
+                self.call(self.path_api + "/approve", self.o, click, (409, 503))
+                self.assertEqual(before, list(db.iterdump()))
+                db.execute("DROP TRIGGER fail")
+        self.call(self.path_api + "/approve", self.o, click)
+        self.assertNotIn(a, self.read()["places"])
+        self.assertEqual(len(self.read()["tastings"]), 2)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(
+                dict(db.execute("SELECT id,state FROM bottle")),
+                {a: "finished", b: "opened"},
+            )
+
     def test_tasting(self):
         import sqlite3
         from contextlib import closing

@@ -68,22 +68,28 @@ def verify(db, full):
     from .catalog import decode_image
 
     ops = {
-        r[0]
+        r[0]: tuple(r)[1:]
         for r in db.execute(
-            "SELECT id FROM operation_record WHERE action IN ('tasting','tasting_delete')"
+            "SELECT id,action,revision,snapshot,digest FROM operation_record WHERE action IN ('tasting','tasting_delete')"
         )
     }
     if not supported(db):
         ensure(not ops)
         return
+    cabinet = db.execute("SELECT id FROM cabinet").fetchone()
     for op, actor, key, digest in db.execute("SELECT * FROM tasting_record"):
         ensure(
             op in ops
-            and actor
+            and type(actor) is str
+            and cabinet
             and re.fullmatch("[A-Za-z0-9_-]{1,128}", key)
             and re.fullmatch("[a-f0-9]{64}", digest)
         )
-        ops.remove(op)
+        owner = actor.split("/")[-1]
+        valid_id(owner)
+        ensure(actor == "/".join(("svc1", cabinet[0], owner, owner, owner)))
+        action, revision, snapshot, proof = ops.pop(op)
+        ensure(proof == binding(op, actor, key, digest, action, revision, snapshot))
     ensure(not ops and not db.execute("PRAGMA foreign_key_check").fetchone())
     for t in read(db):
         valid_id(t["id"])
@@ -101,6 +107,12 @@ def verify(db, full):
 
 def fingerprint(cmd):
     return sha256(canonical(cmd).encode()).hexdigest()
+
+
+def binding(op, actor, key, digest, action, revision, snapshot):
+    return fingerprint(
+        ["tasting-v1", op, actor, key, digest, action, revision, snapshot]
+    )
 
 
 def retry(db, actor, cmd):

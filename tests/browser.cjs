@@ -99,21 +99,86 @@ const [origin, code, operation] = JSON.parse(
     await page.click("#home");
     await require("./inventory.cjs")(page, assert);
     await press("品鉴手记");
-    await press("新建品鉴");
+    const journal = page.locator(".journal");
+    const line = journal.getByLabel("逐瓶时间线");
+    const [a, b] = await line
+      .locator("option")
+      .evaluateAll((xs) => xs.slice(1, 3).map((x) => x.value));
+    const keys = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/owner/catalog/preview"))
+        keys.push(r.postDataJSON().command.request_key);
+    });
+    async function stats(n, m) {
+      await journal
+        .getByText(new RegExp(n + " 场 · 喜好记录 " + m + " 条"))
+        .waitFor();
+    }
+    async function commit(del = false) {
+      await press(del ? "确认删除" : "确认保存");
+      await page.locator("dialog").waitFor({ state: "detached" });
+      await press("品鉴手记");
+    }
+    async function start(id, title, preference) {
+      await line.selectOption(id);
+      await press("新建品鉴");
+      await journal.getByLabel("场次名称").fill(title);
+      await journal.getByLabel("喜好").fill(preference);
+      await journal.getByLabel("瓶况").selectOption("normal");
+      await journal.locator("textarea").fill(sentinel);
+    }
+    await start(a, "Duo", "喜欢");
     await press("添加观察 · 复饮或对比");
-    for (const field of await page.locator(".journal textarea").all())
-      await field.fill(sentinel);
-    await page.locator(".journal summary").first().click();
+    await journal.getByLabel("酒瓶").last().selectOption(b);
+    await journal.getByLabel("喜好").last().fill("不喜欢");
+    await journal.getByLabel("瓶况").last().selectOption("abnormal");
+    await journal.locator("summary").first().click();
     await page.getByLabel("酸度").first().fill("高");
     await press("预览品鉴");
     await press("拒绝并返回");
     await press("预览品鉴");
-    assert.equal(await page.locator(".journal script").count(), 0);
-    await press("确认保存");
-    await page.locator("dialog").waitFor({ state: "detached" });
-    await press("品鉴手记");
-    await page.getByText("酸度 · 高").waitFor();
-    assert((await page.locator(".journal section").count()) >= 2);
+    await journal.getByText("酸度 · 高").waitFor();
+    assert.equal(keys.length, 2);
+    assert.equal(keys[0], keys[1]);
+    assert.equal(await journal.locator("script").count(), 0);
+    await press("拒绝并返回");
+    await journal.locator("summary").first().click();
+    await journal.getByLabel("酸度").first().fill("中");
+    await press("预览品鉴");
+    await commit();
+    assert.notEqual(keys[1], keys[2]);
+    await stats(1, 1);
+    for (const [id, title, pref] of [
+      [a, "Solo A", "喜欢"],
+      [b, "Solo B", "一般"],
+    ]) {
+      await start(id, title, pref);
+      await press("预览品鉴");
+      await commit();
+    }
+    await stats(3, 3);
+    assert.equal(await journal.locator("section").count(), 4);
+    await line.selectOption(a);
+    await stats(2, 2);
+    await line.selectOption(b);
+    await stats(2, 1);
+    await journal.getByText("瓶况 · 异常").waitFor();
+    const editDuo = () =>
+      journal
+        .locator("article")
+        .filter({ hasText: "Duo" })
+        .getByText("编辑场次")
+        .click();
+    await editDuo();
+    await journal.getByLabel("瓶况").last().selectOption("normal");
+    await press("预览品鉴");
+    await commit();
+    await stats(3, 4);
+    await editDuo();
+    await press("删除整场");
+    await commit(true);
+    await stats(2, 2);
+    assert.equal(await journal.locator("section").count(), 2);
     await press("关闭");
     console.log(
       "C13-C16 journal preview, reject, compare, save and inert text passed",

@@ -348,6 +348,23 @@ def prepare(db, current, c, cmd, op, actor):
     )
 
 
+def approval_digest(op, body, actor):
+    cmd = body["command"]
+    if cmd["action"] not in tasting.ACTIONS:
+        return sha256(canonical([op, body]).encode()).hexdigest()
+    # Validated entries each advance the stock snapshot by zero or one.
+    advances = sum(e["stock"] != "none" for e in cmd.get("entries", ()))
+    return tasting.binding(
+        op,
+        actor,
+        cmd["request_key"],
+        tasting.fingerprint(cmd),
+        cmd["action"],
+        body["revision"] + 1,
+        body["snapshot_version"] + advances,
+    )
+
+
 def handle(service, token, path, post, body):
     approve = path == ["approve"] and post
     with service.work, service.lock:
@@ -393,6 +410,8 @@ def handle(service, token, path, post, body):
                 cmd = body["command"]
                 check(type(cmd) is dict)
                 if cmd.get("action") in tasting.ACTIONS:
+                    verify_catalog(db, None)
+                    service.owner_only(token)
                     saved = tasting.retry(db, service.owner_grant().actor, cmd)
                     if saved:
                         return saved
@@ -408,7 +427,7 @@ def handle(service, token, path, post, body):
                 cmd = body["command"]
                 ids, _ = prepare(db, current, c, cmd, op, service.owner_grant().actor)
                 versions = {b.id: b.version for b in current}
-                digest = sha256(canonical([op, body]).encode()).hexdigest()
+                digest = approval_digest(op, body, service.owner_grant().actor)
                 service.owner_only(token)
                 require(
                     token in service.drafts or len(service.drafts) < 4, "RESOURCE_LIMIT"
@@ -442,7 +461,7 @@ def handle(service, token, path, post, body):
                 "STALE_VERSION",
             )
             require(
-                sha256(canonical([op, spec]).encode()).hexdigest() == digest,
+                approval_digest(op, spec, service.owner_grant().actor) == digest,
                 "PREVIEW_MISMATCH",
             )
             cmd = spec["command"]
