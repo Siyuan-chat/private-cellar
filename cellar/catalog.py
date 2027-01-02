@@ -3,6 +3,8 @@
 import base64
 import io
 import json
+import re
+from .integrity import verify_catalog
 from hashlib import sha256
 from . import application as app, infra
 from .domain import Command, Error
@@ -22,7 +24,7 @@ def string(x):
     return type(x) is str and 0 < len(x) <= 200 and x.isprintable() and bool(x.strip())
 
 
-def validate_rules(rules):
+def validate_rules(rules, tags=None, locations=None):
     check(type(rules) is list and 1 <= len(rules) <= 20)
     for rule in rules:
         check(type(rule) is list and len(rule) == 3)
@@ -30,13 +32,17 @@ def validate_rules(rules):
         check(string(v))
         if k == "tag":
             check(op in ("any", "all", "none"))
+            if tags is not None:
+                check(set(v.split(",")) <= tags)
         elif k == "vintage":
             check(op in ("eq", "range", "unknown"))
+            if op == "eq":
+                check(re.fullmatch("NV|unknown|[1-9][0-9]{3}", v))
             if op == "range":
                 parts = v.split("-")
                 check(
                     len(parts) == 2
-                    and all(len(x) == 4 and x.isdecimal() for x in parts)
+                    and all(re.fullmatch("[1-9][0-9]{3}", x) for x in parts)
                     and parts[0] <= parts[1]
                 )
         elif k in ("producer", "region"):
@@ -47,6 +53,8 @@ def validate_rules(rules):
             check(op == "eq" and v in ("sealed", "opened", "finished"))
         else:
             check(k == "location" and op == "eq")
+            if locations is not None:
+                check(v in {"in", "out", "outside"} | locations)
 
 
 def matches(rule, b, c):
@@ -116,11 +124,20 @@ def read(db, current):
 
 
 def image(data):
-    from PIL import Image, ImageOps
+    return decode_image(base64.b64decode(data, validate=True))
 
+
+def decode_image(raw):
     try:
-        raw = base64.b64decode(data, validate=True)
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise Error("MEDIA_VALIDATION_UNAVAILABLE") from None
+    try:
         check(len(raw) <= 4 * 1024 * 1024)
+        if raw.startswith(bytes.fromhex("89504e47")):
+            with Image.open(io.BytesIO(raw), formats=["PNG"]) as png:
+                png.verify()
+            check(raw.endswith(bytes.fromhex("0000000049454e44ae426082")))
         with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as im:
             check(
                 im.width * im.height <= 16000000
@@ -309,12 +326,9 @@ def prepare(db, current, c, cmd, op, actor):
     check(cmd["description"] == "" or string(cmd["description"]))
     check(not old or bool(old["rules"]) == bool(rules))
     if rules is not None:
-        validate_rules(rules)
-        for k, _, v in rules:
-            if k == "tag":
-                check(set(v.split(",")) <= {t["id"] for t in c["tags"]})
-            if k == "location":
-                check(v in {"in", "out", "outside"} | {x["id"] for x in c["locations"]})
+        validate_rules(
+            rules, {t["id"] for t in c["tags"]}, {x["id"] for x in c["locations"]}
+        )
         affected = list(
             dict.fromkeys(
                 affected
@@ -342,8 +356,10 @@ def handle(service, token, path, post, body):
                 raise Error("UNSUPPORTED_SCHEMA")
             if not post:
                 if not path:
+                    verify_catalog(db, None)
                     return read(db, current)
                 check(len(path) == 2 and path[0] in ("thumb", "original"))
+                verify_catalog(db, path[1])
                 row = db.execute(
                     "SELECT mime,data,thumb FROM media_asset WHERE id=? AND EXISTS(SELECT 1 FROM media_link WHERE asset=?)",
                     (path[1], path[1]),
@@ -407,6 +423,7 @@ def handle(service, token, path, post, body):
                 "INSERT INTO operation_record VALUES(?,?,?,?,?)",
                 (op, rev, cmd["action"], infra.snapshot(db), digest),
             )
+            verify_catalog(db, None)
             service.owner_only(token)
             service.bound(db)
             require(service.clock() < deadline, "APPROVAL_EXPIRED")

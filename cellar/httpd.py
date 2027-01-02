@@ -402,6 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                     "STORAGE_ERROR",
                     "INVALID_RECEIPT",
                     "REPLAY_MISMATCH",
+                    "MEDIA_VALIDATION_UNAVAILABLE",
                     "CORRUPT_STORAGE",
                 )
                 else 409

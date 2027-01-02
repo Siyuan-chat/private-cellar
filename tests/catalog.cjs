@@ -16,6 +16,29 @@ module.exports = async (page, assert) => {
       .click();
     await click("#editBottle");
   };
+  const enter = async (loc) => {
+    await loc.press("Enter");
+  };
+  await page.setViewportSize({ width: 320, height: 640 });
+  await enter(page.locator("#manage"));
+  await enter(
+    page.locator("dialog").getByRole("button", { name: "列表", exact: true }),
+  );
+  await page.locator("dialog input[name=name]").pressSequentially("Missing");
+  await page.getByLabel("智能列表").press("Space");
+  await page.getByLabel("字段", { exact: true }).selectOption("producer");
+  await page.getByLabel("比较", { exact: true }).selectOption("unknown");
+  await enter(page.locator("dialog").getByText("预览保存", { exact: true }));
+  await page.locator("#confirmCatalog").waitFor();
+  assert(
+    await page
+      .locator("dialog")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await enter(page.locator("#confirmCatalog"));
+  const options = page.locator("[aria-label=筛选列表]");
+  await options.filter({ hasText: "Missing (4)" }).waitFor();
+  await page.setViewportSize({ width: 360, height: 740 });
   await edit();
   await page.fill("[name=producer]", "Sample Estate");
   await page.fill("[name=region]", "Test Region");
@@ -26,6 +49,7 @@ module.exports = async (page, assert) => {
     .first()
     .waitFor();
   await edit();
+  assert.match(await options.innerText(), /Missing \(2\)/);
   await button("酒标");
   const buffer = await page.evaluate(() => {
     const canvas = document.createElement("canvas");

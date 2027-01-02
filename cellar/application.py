@@ -18,6 +18,7 @@ from time import monotonic
 from uuid import uuid4
 from typing import Protocol
 from . import infra
+from .integrity import verify_catalog
 from .domain import Bottle, Command, Error, counts
 
 
@@ -140,7 +141,7 @@ class Service:
         with infra.transaction(self.path) as (db, _):
             version = infra.snapshot(db)
             if verify:
-                current, _, events = checked_state(db)
+                current, _, events = checked_state(db, full=True)
                 return version, dict(
                     events=events, verified=True, counts=counts(current)
                 )
@@ -195,7 +196,7 @@ def _persist(db, actor, cmd, changed, after, version, command_id):
     return outcome("committed", version + 1, version + 1, result)
 
 
-def checked_state(db):
+def checked_state(db, *, full=False):
     """Verify the caller's transaction snapshot before trusting even a cached result."""
     capacity = infra.capacity(db)
     events = infra.events(db)
@@ -212,6 +213,7 @@ def checked_state(db):
         tuple(row) for row in db.execute("SELECT id,wine,vintage FROM release")
     }:
         raise Error("REPLAY_MISMATCH")
+    verify_catalog(db, None if full else False)
     return current, capacity, events
 
 

@@ -41,6 +41,196 @@ class Catalog(loopback.Loopback):
             self.path_api + "/approve", self.o, dict(id=p["id"], digest=p["digest"])
         )
 
+    def corrupt(self, sql, args=(), click=None):
+        from contextlib import closing
+        import sqlite3
+        from cellar.schema import copy_verified
+        from cellar.domain import Error
+
+        target = self.path.with_suffix(".invalid")
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.execute(sql, args)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(Error, "CORRUPT_STORAGE"):
+            copy_verified(self.path, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(
+            self.call(self.path_api, self.o, status=503), "CORRUPT_STORAGE"
+        )
+        if click:
+            self.assertEqual(
+                self.call(self.path_api + "/approve", self.o, click, 503),
+                "CORRUPT_STORAGE",
+            )
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_bad_revision(self):
+        p = self.preview(action="tag", name="S", color="blue")
+        click = dict(id=p["id"], digest=p["digest"])
+        route = self.path_api + "/approve"
+        original = self.call(route, self.o, click)
+        self.apply(action="location", name="Demo")
+        self.assertEqual(original, self.call(route, self.o, click))
+        self.corrupt(
+            "UPDATE operation_record SET revision=999 WHERE revision=1", click=click
+        )
+
+    def test_bad_rules(self):
+        self.apply(
+            action="list", name="S", description="", rules=[["state", "eq", "sealed"]]
+        )
+        self.corrupt("UPDATE collection SET rules='{'")
+
+    def test_bad_place(self):
+        self.corrupt(
+            "INSERT INTO bottle_location_detail VALUES(?, 'fridge')", (self.ids[0],)
+        )
+
+    def test_bad_thumb(self):
+        self.photo()
+        self.corrupt("UPDATE media_asset SET thumb=X'00'")
+
+    def photo(self, color="red"):
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), color).save(buf, "PNG")
+        self.apply(
+            action="media",
+            id=self.ids[0],
+            side="front",
+            data=base64.b64encode(buf.getvalue()).decode(),
+        )
+        return self.read()["links"][0]["asset"]
+
+    def test_receipt_invariants(self):
+        self.apply(action="tag", name="A", color="blue")
+        self.apply(action="location", name="B")
+        for sql in (
+            "DELETE FROM operation_record WHERE revision=1",
+            "UPDATE domain_revision SET revision=0",
+            "UPDATE operation_record SET snapshot=999",
+            "UPDATE operation_record SET action='bad'",
+            "UPDATE operation_record SET digest='invalid'",
+            "UPDATE operation_record SET id='bad' WHERE revision=1",
+        ):
+            self.invalid(sql)
+
+    def invalid(self, sql, args=()):
+        from cellar import infra
+        from cellar.schema import verify
+        from cellar.domain import Error
+
+        with (
+            self.subTest(sql=sql, args=args),
+            infra.transaction(self.path, write=True) as (db, _),
+        ):
+            try:
+                db.execute(sql, args)
+                with self.assertRaisesRegex(Error, "CORRUPT_STORAGE"):
+                    verify(db)
+            finally:
+                db.rollback()
+
+    def test_rule_boundaries(self):
+        import json
+
+        for year, slot in [("2000", 3), ("2020", 4)]:
+            self.cli.execute(
+                Command("receive", year, wine="Demo", vintage=year, slots=(slot,))
+            )
+        cmd = dict(action="list", name="S", description="")
+        rule = ["vintage", "range", "2000-2020"]
+        self.apply(**cmd, rules=[rule] * 20)
+        self.assertEqual(len(self.read()["lists"][0]["ids"]), 2)
+        self.preview(400, **dict(cmd, name="max"), rules=[rule] * 21)
+        key = self.read()["lists"][0]["id"]
+        for rules in [
+            [rule] * 21,
+            [["location", "eq", "missing"]],
+            [["tag", "all", "ghost"]],
+            [["state", "sql", "sealed"]],
+            [["vintage", "eq", "bad"]],
+        ]:
+            self.invalid("UPDATE collection SET rules=?", (json.dumps(rules),))
+        self.invalid("INSERT INTO collection_item VALUES(?,?,0)", (key, self.ids[0]))
+        for rule, count in [
+            (["vintage", "eq", "NV"], 2),
+            (["vintage", "unknown", "unknown"], 0),
+            (["producer", "unknown", "unknown"], 4),
+        ]:
+            self.apply(**cmd, id=key, rules=[rule])
+            self.assertEqual(len(self.read()["lists"][0]["ids"]), count)
+        rid = self.cli.read()[1]["bottles"][0]["release_id"]
+        self.apply(
+            action="metadata",
+            id=rid,
+            producer="Sample",
+            country=None,
+            region=None,
+            color=None,
+            classification=None,
+            appellation=None,
+        )
+        self.assertEqual(len(self.read()["lists"][0]["ids"]), 2)
+
+    def test_restart_order(self):
+        self.apply(action="list", name="Manual", description="", rules=None)
+        key = self.read()["lists"][0]["id"]
+        for mode, ids in [("add", self.ids), ("order", self.ids[::-1])]:
+            self.apply(action="members", kind="list", id=key, mode=mode, ids=ids)
+        self.server.shutdown()
+        self.app.close()
+        self.start()
+        self.assertEqual(self.read()["lists"][0]["ids"], self.ids[::-1])
+
+    def test_legacy_outside(self):
+        b = self.ids[0]
+        self.cli.execute(
+            Command(
+                "move", "out", bottle_id=b, expected_version=1, destination="outside"
+            )
+        )
+        self.assertFalse(self.read()["places"])
+        self.cli.execute(Command("open", "open", bottle_id=b, expected_version=2))
+        self.cli.execute(Command("finish", "finish", bottle_id=b, expected_version=3))
+        self.corrupt("INSERT INTO bottle_location_detail VALUES(?, 'table')", (b,))
+
+    def test_media_limits(self):
+        from cellar.catalog import image
+        from cellar.domain import Error
+        from unittest.mock import patch
+        from cellar import infra
+        from cellar.schema import verify
+
+        def encode(size, **kw):
+            buf = io.BytesIO()
+            Image.new("L", size, 1).save(buf, "PNG", **kw)
+            return buf.getvalue()
+
+        for raw in [
+            encode((4001, 4000)),
+            encode((8, 8), save_all=True, append_images=[Image.new("L", (8, 8), 2)]),
+            encode((8, 8))[:-8],
+            encode((8, 8)) + bytes(4194304),
+        ]:
+            with self.assertRaisesRegex(Error, "INVALID_INPUT"):
+                image(base64.b64encode(raw))
+        old = self.photo()
+        self.photo("blue")
+        self.call(self.path_api + "/original/" + old, self.o, status=404)
+        for sql in (
+            "UPDATE media_asset SET data=X'00'",
+            "UPDATE media_asset SET mime='image/jpeg'",
+            "DELETE FROM media_link",
+            "UPDATE media_link SET target='missing'",
+        ):
+            self.invalid(sql)
+        with (
+            infra.transaction(self.path) as (db, _),
+            patch.dict("sys.modules", {"PIL": None}),
+        ):
+            with self.assertRaisesRegex(Error, "MEDIA_VALIDATION_UNAVAILABLE"):
+                verify(db)
+
     def test_freeze(self):
         self.apply(action="tag", name="S", color="blue")
         tag = self.read()["tags"][0]["id"]
@@ -185,6 +375,11 @@ class Catalog(loopback.Loopback):
                 db.execute("SELECT location FROM bottle_location_detail").fetchone()[0],
                 "fridge",
             )
+            with Image.open(
+                io.BytesIO(db.execute("SELECT thumb FROM media_asset").fetchone()[0])
+            ) as thumb:
+                thumb.load()
+                self.assertEqual((thumb.format, thumb.size), ("JPEG", (20, 40)))
             self.assertEqual(infra.revision(db), 2)
 
     def test_media(self):

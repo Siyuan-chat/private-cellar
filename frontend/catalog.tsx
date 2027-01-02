@@ -79,7 +79,7 @@ const colors = ["红", "白", "桃红", "其他"];
 const paint = ["wine", "olive", "blue", "gold", "amber"];
 const operators: Record<string, string[]> = {
   vintage: ["eq", "range", "unknown"],
-  producer: ["eq", "contains"],
+  producer: ["eq", "contains", "unknown"],
   region: ["eq", "contains", "unknown"],
   state: ["eq"],
   color: ["eq"],

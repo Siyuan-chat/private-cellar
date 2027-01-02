@@ -2,7 +2,6 @@
 
 import argparse
 import fcntl
-from hashlib import sha256
 from contextlib import ExitStack
 import os
 import sqlite3
@@ -20,15 +19,7 @@ def verify(db):
         or db.execute("pragma foreign_key_check").fetchone()
     ):
         raise Error("CORRUPT_STORAGE")
-    checked_state(db)
-    if infra.revision(db) is not None:
-        for key, raw in db.execute("SELECT id,data FROM media_asset"):
-            if sha256(raw).hexdigest() != key:
-                raise Error("CORRUPT_STORAGE")
-        if db.execute("""SELECT 1 FROM media_link m WHERE NOT EXISTS
-                (SELECT 1 FROM bottle WHERE id=m.target) AND NOT EXISTS
-                (SELECT 1 FROM release WHERE id=m.target)""").fetchone():
-            raise Error("CORRUPT_STORAGE")
+    checked_state(db, full=True)
     return db.execute("pragma user_version").fetchone()[0], infra.snapshot(db)
 
 

@@ -576,6 +576,7 @@ class LocalService(Authority):
                         and len(row["principal"].split("/")) == 5
                     ]
                 if resource == "verify":
+                    app.verify_catalog(db, None)
                     return dict(
                         verified=True,
                         events=len(events),

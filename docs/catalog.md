@@ -9,3 +9,9 @@ POST owner/catalog/preview 提交 snapshot_version、revision、command。命令
 图片最大 4 MiB、1600 万像素，不接受动画。原始文件可能包含 EXIF。正文和缩略图在本机数据库中随备份保留，普通删除只释放最后引用。智能列表采用 1 至 20 条规则合取，标签条件可选任一、全部或不包含。无 SQL、脚本或递归列表。整库读取适用于私人规模。库存命令仍由原审批队列执行，具体位置操作由收藏确认页执行。资料变化会令未确认的旧库存提案失效。每个 Owner 会话只保留一份收藏草稿，关闭未确认页面不会提交，草稿被下一份替换或到期清除。操作 ID 可在最近十次变更核对。
 
 在已安装锁定开发依赖的环境运行 python -m pytest -q 和 bash tests/compat_m0.sh。后者需要含封版 M0 的完整 Git 历史。先 npm ci --prefix frontend 和 python -m pip download --only-binary=:all: --no-deps --dest dist/media Pillow==11.3.0，再 bash tests/http_offline.sh。CI 构建后在仅回环网络验证安装包、三入口、分类、图片和 Chrome。M01–M12 由 test_schema.py 和 compat_m0.py/.sh 分担，C06–C12、C22–C27 见 catalog_check.py、catalog.cjs、inventory.cjs 与 browser.cjs。
+
+## v2 完整性复核
+
+受保护操作在读取历史回执前核对库存重放、收藏操作序列与域版本、库存快照、外键、规则值及引用、手动排序、柜外位置和媒体归属。收藏变更在提交前再次核验。完整核验、备份、恢复和收藏页还要解码原图和 JPEG 缩略图，检查原图摘要与 MIME、缩略图尺寸。直接读取图片时检查对应资产。无图片的库不需要 Pillow。含图片时缺少解码依赖会报告 MEDIA_VALIDATION_UNAVAILABLE，不签发完整核验成功。发现损坏报 CORRUPT_STORAGE，停止写入，保留原库，使用已验证的健康副本恢复。不会静默重建缩略图。
+
+这些检查不保证防御协调篡改，不鉴别同尺寸、可解码但画面不同的缩略图。完整检查的成本随历史及图片数量增加。普通 CLI list 仍是诊断视图。

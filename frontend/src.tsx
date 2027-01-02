@@ -63,6 +63,9 @@ const errors: Record<string, string> = {
   STALE_VERSION: "库存已变更，需重新提案。",
   APPROVAL_EXPIRED: "提案已过期，需重新提案。",
   PREVIEW_NOT_FOUND: "提案已失效或已处理，请查执行记录。",
+  MEDIA_VALIDATION_UNAVAILABLE:
+    "未完成媒体验证，请安装项目的 media 依赖后重试。",
+  CORRUPT_STORAGE: "数据完整性异常，请停止写入并核对备份。",
   STORAGE_ERROR: "存储异常，请停止操作并在可信终端核验。",
   INVALID_RECEIPT: "回执核验失败，请停止操作。",
   REPLAY_MISMATCH: "库存核验失败，请停止操作。",
