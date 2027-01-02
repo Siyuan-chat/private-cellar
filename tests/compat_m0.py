@@ -18,7 +18,7 @@ sys.addaudithook(offline)
 def rows(path):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == (
-            2 if sys.argv[1] == "upgrade" else 1
+            3 if sys.argv[1] == "upgrade" else 1
         )
         return {
             name: db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()

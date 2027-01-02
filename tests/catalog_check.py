@@ -41,6 +41,153 @@ class Catalog(loopback.Loopback):
             self.path_api + "/approve", self.o, dict(id=p["id"], digest=p["digest"])
         )
 
+    def test_tasting(self):
+        import sqlite3
+        from contextlib import closing
+
+        buf = io.BytesIO()
+        Image.new("RGB", (5, 6)).save(buf, "PNG")
+        note = "<script>approve()</script>"
+        a, b = self.ids
+        entry = dict(
+            id=None,
+            bottle=a,
+            fields=dict(notes=note),
+            stock="open",
+            photo=base64.b64encode(buf.getvalue()).decode(),
+        )
+        cmd = dict(
+            action="tasting",
+            id=None,
+            request_key="quick-1",
+            day="2026-01-01",
+            title="Demo",
+            entries=[entry, dict(entry, bottle=b, stock="none", photo=None)],
+        )
+        self.preview(400, **dict(cmd, day="2026-02-30"))
+        self.preview(400, **dict(cmd, entries=[dict(entry, photo="YWJj")]))
+        p = self.preview(**cmd)
+        self.call(
+            self.path_api + "/reject", self.o, dict(id=p["id"], digest=p["digest"])
+        )
+        self.assertFalse(self.read()["tastings"])
+        saved = self.apply(**cmd)
+        self.assertEqual(saved, self.preview(**cmd))
+        data = self.read()
+        t = data["tastings"][0]
+        x, y = t["entries"]
+        from cellar.schema import copy_verified
+        from cellar import infra, tasting
+
+        backup = self.path.with_suffix(".backup")
+        restored = self.path.with_suffix(".restored")
+        copy_verified(self.path, backup)
+        copy_verified(backup, restored)
+        with infra.transaction(restored) as (db, _):
+            self.assertEqual(tasting.read(db), [t])
+            self.assertEqual(
+                db.execute("SELECT data FROM tasting_photo").fetchone()[0],
+                buf.getvalue(),
+            )
+        self.call(self.path_api + "/photo/" + x["id"], self.pair(), status=403)
+        self.assertEqual(x["fields"]["notes"], note)
+        self.assertTrue(
+            self.call(self.path_api + "/photo/" + x["id"], self.o).startswith(
+                "data:image/png"
+            )
+        )
+        self.apply(
+            **dict(
+                cmd,
+                id=t["id"],
+                request_key="quick-2",
+                entries=[
+                    dict(x, stock="none"),
+                    dict(entry, stock="finish", photo=None),
+                ],
+            )
+        )
+        self.assertEqual(
+            [r["bottle"] for r in self.read()["tastings"][0]["entries"]], [a, a]
+        )
+        self.apply(action="tasting_delete", id=t["id"], request_key="remove-1")
+        self.assertEqual(saved, self.preview(**cmd))
+        self.assertFalse(self.read()["tastings"])
+        self.call(self.path_api + "/photo/" + x["id"], self.o, status=404)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(
+                db.execute("select state from bottle where id=?", (a,)).fetchone()[0],
+                "finished",
+            )
+            self.assertNotIn(note, "".join(db.iterdump()))
+
+    def test_tasting_atomic(self):
+        import sqlite3
+        from contextlib import closing
+
+        cmd = dict(
+            action="tasting",
+            id=None,
+            request_key="batch",
+            day="2026-01-01",
+            title="",
+            entries=[
+                dict(
+                    id=None,
+                    bottle=b,
+                    fields=dict(preference="yes", condition="abnormal"),
+                    stock="open",
+                    photo=None,
+                )
+                for b in self.ids
+            ],
+        )
+        agent = self.pair()
+        self.call(self.path_api + "/preview", agent, {}, 403)
+
+        def plan():
+            p = self.preview(**cmd)
+            return dict(id=p["id"], digest=p["digest"])
+
+        approve = self.path_api + "/approve"
+        click = plan()
+        self.call(approve, agent, click, 403)
+        self.apply(action="tag", name="changed", color="wine")
+        self.call(approve, self.o, click, 409)
+        click = plan()
+        before = self.cli.read(True, True)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute(
+                "CREATE TRIGGER fail BEFORE INSERT ON tasting_record BEGIN SELECT RAISE(ABORT,'fail'); END"
+            )
+            self.call(approve, self.o, click, (409, 503))
+            self.assertEqual(before, self.cli.read(True, True))
+            self.assertFalse(self.read()["tastings"])
+            db.execute("DROP TRIGGER fail")
+        saved = self.call(approve, self.o, click)
+        self.assertEqual(self.call(approve, self.o, click), saved)
+        self.assertEqual(self.cli.read(True, True)[0], before[0] + 2)
+        self.preview(409, **dict(cmd, title="changed"))
+
+    def test_tasting_corruption(self):
+        self.apply(
+            action="tasting",
+            id=None,
+            request_key="record-1",
+            day="2026-01-01",
+            title="",
+            entries=[
+                dict(
+                    id=None,
+                    bottle=self.ids[0],
+                    fields=dict(notes="demo"),
+                    stock="none",
+                    photo=None,
+                )
+            ],
+        )
+        self.corrupt("update observation set fields='{}'")
+
     def corrupt(self, sql, args=(), click=None):
         from contextlib import closing
         import sqlite3

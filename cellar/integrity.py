@@ -8,7 +8,18 @@ from . import infra
 from .domain import Error
 from uuid import UUID
 
-ACTIONS = {"metadata", "tag", "list", "members", "location", "place", "media", "delete"}
+ACTIONS = {
+    "tasting",
+    "tasting_delete",
+    "metadata",
+    "tag",
+    "list",
+    "members",
+    "location",
+    "place",
+    "media",
+    "delete",
+}
 
 
 def ensure(ok):
@@ -130,6 +141,9 @@ def verify_catalog(db, asset=False):
         receipts(db)
         records(db)
         media(db, asset)
+        from . import tasting
+
+        tasting.verify(db, asset is not False)
     except Error as exc:
         if exc.code == "MEDIA_VALIDATION_UNAVAILABLE":
             raise

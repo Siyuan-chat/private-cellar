@@ -6,7 +6,7 @@ import json
 import re
 from .integrity import verify_catalog
 from hashlib import sha256
-from . import application as app, infra
+from . import application as app, infra, tasting
 from .domain import Command, Error
 from .identity import require, canonical
 
@@ -120,6 +120,8 @@ def read(db, current):
                     (item["id"],),
                 )
             ]
+    if tasting.supported(db):
+        c["tastings"] = tasting.read(db)
     return c
 
 
@@ -157,6 +159,8 @@ def prepare(db, current, c, cmd, op, actor):
     """Produce a write closure and a concrete impact set without writing."""
     check(type(cmd) is dict)
     action = cmd.get("action")
+    if action in tasting.ACTIONS:
+        return tasting.prepare(db, current, c, cmd, op, actor)
     key = cmd.get("id")
     bids = {b.id: b for b in current}
     releases = {b.release_id for b in current}
@@ -358,6 +362,19 @@ def handle(service, token, path, post, body):
                 if not path:
                     verify_catalog(db, None)
                     return read(db, current)
+                if len(path) == 2 and path[0] == "photo" and tasting.supported(db):
+                    verify_catalog(db, None)
+                    row = db.execute(
+                        "SELECT mime,data FROM tasting_photo WHERE observation=?",
+                        (path[1],),
+                    ).fetchone()
+                    require(row, "NOT_FOUND")
+                    return (
+                        "data:"
+                        + row[0]
+                        + ";base64,"
+                        + base64.b64encode(row[1]).decode()
+                    )
                 check(len(path) == 2 and path[0] in ("thumb", "original"))
                 verify_catalog(db, path[1])
                 row = db.execute(
@@ -373,6 +390,12 @@ def handle(service, token, path, post, body):
                 return "data:" + mime + ";base64," + base64.b64encode(raw).decode()
             if path == ["preview"]:
                 check(set(body) == {"command", "snapshot_version", "revision"})
+                cmd = body["command"]
+                check(type(cmd) is dict)
+                if cmd.get("action") in tasting.ACTIONS:
+                    saved = tasting.retry(db, service.owner_grant().actor, cmd)
+                    if saved:
+                        return saved
                 c = read(db, current)
                 require(
                     all(
@@ -418,6 +441,10 @@ def handle(service, token, path, post, body):
                 all(spec[k] == c[k] for k in ("revision", "snapshot_version")),
                 "STALE_VERSION",
             )
+            require(
+                sha256(canonical([op, spec]).encode()).hexdigest() == digest,
+                "PREVIEW_MISMATCH",
+            )
             cmd = spec["command"]
             _, apply = prepare(db, current, c, cmd, op, service.owner_grant().actor)
             apply()
@@ -427,7 +454,19 @@ def handle(service, token, path, post, body):
                 "INSERT INTO operation_record VALUES(?,?,?,?,?)",
                 (op, rev, cmd["action"], infra.snapshot(db), digest),
             )
-            verify_catalog(db, None)
+            if cmd["action"] in tasting.ACTIONS:
+                db.execute(
+                    "INSERT INTO tasting_record VALUES(?,?,?,?)",
+                    (
+                        op,
+                        service.owner_grant().actor,
+                        cmd["request_key"],
+                        tasting.fingerprint(cmd),
+                    ),
+                )
+                app.checked_state(db, full=True)
+            else:
+                verify_catalog(db, None)
             service.owner_only(token)
             service.bound(db)
             require(service.clock() < deadline, "APPROVAL_EXPIRED")

@@ -40,7 +40,7 @@ def transaction(path, write=False, init=False):
                     return
                 for step in range(1, MAX_SUPPORTED_SCHEMA + 1):
                     install(db, step)
-            elif version not in (1, 2):
+            elif version not in range(1, MAX_SUPPORTED_SCHEMA + 1):
                 raise Error("UNSUPPORTED_SCHEMA" if version else "NOT_INITIALIZED")
             validate_schema(db, version or MAX_SUPPORTED_SCHEMA)
             yield db, version == 0
@@ -61,7 +61,7 @@ def bottles(db):
 
 
 def revision(db):
-    if db.execute("pragma user_version").fetchone()[0] == 2:
+    if db.execute("pragma user_version").fetchone()[0] >= 2:
         return db.execute("select revision from domain_revision").fetchone()[0]
 
 
@@ -99,7 +99,7 @@ def capacity(db):
     return rows[0][0]
 
 
-MAX_SUPPORTED_SCHEMA = 2
+MAX_SUPPORTED_SCHEMA = 3
 
 
 def install(db, step):
@@ -127,12 +127,14 @@ def expected(version):
 
 def validate_schema(db, version):
     actual = layout(db)
-    if any(actual.get(k) != v for k, v in expected(version).items()) or (
-        version == 1 and "domain_revision" in actual
+    if (
+        (version < 3 and "tasting_session" in actual)
+        or any(actual.get(k) != v for k, v in expected(version).items())
+        or (version == 1 and "domain_revision" in actual)
     ):
         raise Error("CORRUPT_STORAGE")
     if (
-        version == 2
+        version >= 2
         and not db.execute("SELECT 1 FROM domain_revision WHERE id=1").fetchone()
     ):
         raise Error("CORRUPT_STORAGE")

@@ -63,15 +63,16 @@ def upgrade(path, dest):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         db, _ = stack.enter_context(infra.transaction(path, write=True))
         version, snapshot = verify(db)
-        if version == 2:
-            return "already v2"
+        if version == 3:
+            return "already v3"
         if copy_verified(path, dest) != (version, snapshot):
             raise Error("STALE_VERSION")
-        infra.install(db, 2)
-        infra.validate_schema(db, 2)
-        if verify(db) != (2, snapshot):
+        for step in range(version + 1, 4):
+            infra.install(db, step)
+        infra.validate_schema(db, 3)
+        if verify(db) != (3, snapshot):
             raise Error("CORRUPT_STORAGE")
-    return "v2 verified"
+    return "v3 verified"
 
 
 def main():
@@ -85,7 +86,7 @@ def main():
             with infra.transaction(path) as (db, _):
                 print(verify(db))
         elif args.action == "upgrade":
-            print(upgrade(path, args.file or path.with_suffix(".v1.bak")))
+            print(upgrade(path, args.file or path.with_suffix(".before-v3.bak")))
         elif not args.file:
             parser.error("backup/restore requires file")
         elif args.action == "backup":

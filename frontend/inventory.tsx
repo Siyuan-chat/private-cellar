@@ -1,3 +1,4 @@
+import { Journal } from "./tasting";
 import {
   Catalog,
   FiltersBar,
@@ -391,6 +392,9 @@ export function Collection({
           <option value="in">柜内</option>
           <option value="out">柜外</option>
         </select>
+        {catalog?.tastings && (
+          <button onClick={() => open("journal")}>品鉴手记</button>
+        )}
         <button onClick={clear}>清除筛选</button>
       </div>
       {catalog ? (
@@ -630,22 +634,35 @@ export function Collection({
         <Drawer
           close={close}
           title={
-            panel === "manage"
-              ? "管理收藏"
-              : panel.startsWith("edit:")
-                ? "酒款与实瓶"
-                : bottle
-                  ? "单瓶详情"
-                  : panel === "settings"
-                    ? "显示设置"
-                    : panel === "list"
-                      ? "完整选择清单"
-                      : panel.startsWith("empty")
-                        ? "空位 " + panel.slice(5)
-                        : "收货入柜"
+            panel === "journal"
+              ? "品鉴手记"
+              : panel === "manage"
+                ? "管理收藏"
+                : panel.startsWith("edit:")
+                  ? "酒款与实瓶"
+                  : bottle
+                    ? "单瓶详情"
+                    : panel === "settings"
+                      ? "显示设置"
+                      : panel === "list"
+                        ? "完整选择清单"
+                        : panel.startsWith("empty")
+                          ? "空位 " + panel.slice(5)
+                          : "收货入柜"
           }
         >
-          {catalog && (panel === "manage" || panel.startsWith("edit:")) ? (
+          {catalog?.tastings && panel === "journal" ? (
+            <Journal
+              api={api}
+              c={catalog}
+              all={bottles}
+              selected={selected}
+              done={() => {
+                open("");
+                refresh((x) => x + 1);
+              }}
+            />
+          ) : catalog && (panel === "manage" || panel.startsWith("edit:")) ? (
             <Editor
               api={api}
               c={catalog}

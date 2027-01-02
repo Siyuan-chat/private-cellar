@@ -22,4 +22,4 @@ cellar = "cellar.cli:main"
 packages = ["cellar"]
 
 [tool.setuptools.package-data]
-cellar = ["001.sql","002.sql","web/*"]
+cellar = ["001.sql","002.sql","003.sql","web/*"]

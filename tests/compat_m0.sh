@@ -37,3 +37,12 @@ cp compat_m0.py migration/
  PYTHONPATH="$work/base" ../clean/bin/python -S compat_m0.py restored
 )
 PATH="$work/clean/bin:$PATH" clean/bin/python "$root/tests/installed_cli.py"
+mkdir old2
+git -C "$root" archive 575a41892a9615b6aca730ac56e36dc204728df5 cellar | tar -x -C old2
+cp "$root/tests/compat_v2.py" .
+for step in seed upgrade reject restore verify; do
+ case "$step" in
+ upgrade|restore) clean/bin/python -I compat_v2.py "$step";;
+ *) PYTHONPATH="$work/old2" clean/bin/python -S compat_v2.py "$step";;
+ esac
+done

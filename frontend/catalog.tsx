@@ -9,6 +9,7 @@ type Group = Named & {
   color?: string;
 };
 export type Catalog = {
+  tastings?: import("./tasting").Session[];
   revision: number;
   snapshot_version: number;
   tags: Group[];
@@ -20,6 +21,8 @@ export type Catalog = {
   recent: { id: string; revision: number; action: string }[];
 };
 const labels: Record<string, string> = {
+  tasting: "保存品鉴",
+  tasting_delete: "删除品鉴",
   producer: "生产者",
   country: "国家",
   region: "产区",

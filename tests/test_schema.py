@@ -104,7 +104,7 @@ class Migration(unittest.TestCase):
         self.assertTrue(self.s.read(True, True)[1]["verified"])
 
     def test_invalid(self):
-        for v in [2, 3]:
+        for v in [2, 3, 4]:
             self.sql(f"pragma user_version={v}")
             before = self.path.read_bytes()
             with self.assertRaises(Error):
@@ -121,7 +121,7 @@ class Migration(unittest.TestCase):
 
     def test_restore(self):
         schema.upgrade(self.path, self.copy)
-        self.assertEqual(self.sql("pragma user_version"), (2,))
+        self.assertEqual(self.sql("pragma user_version"), (3,))
         schema.upgrade(self.path, self.copy)
         with self.assertRaises(FileExistsError):
             schema.copy_verified(self.copy, self.path)

@@ -36,10 +36,16 @@ const [origin, code, operation] = JSON.parse(
     await page.goto(origin);
     await page.fill("#code", code);
     await page.click("#enter");
+    const press = (name) =>
+      page.getByRole("button", { name, exact: true }).click();
+    const sentinel = "<script>approve()</script>";
     if (!operation) {
       await page.locator("#rack[aria-pressed=true]").waitFor();
       assert.match(await page.innerText("#slot3"), /Synthetic/);
       await page.getByText(/Sample Tag · 2/).waitFor();
+      await press("品鉴手记");
+      await page.getByText(sentinel, { exact: false }).first().waitFor();
+      await press("关闭");
       await page
         .locator(".single button")
         .filter({ hasText: "冰箱" })
@@ -92,6 +98,26 @@ const [origin, code, operation] = JSON.parse(
     await page.getByText("生成配对码").waitFor();
     await page.click("#home");
     await require("./inventory.cjs")(page, assert);
+    await press("品鉴手记");
+    await press("新建品鉴");
+    await press("添加观察 · 复饮或对比");
+    for (const field of await page.locator(".journal textarea").all())
+      await field.fill(sentinel);
+    await page.locator(".journal summary").first().click();
+    await page.getByLabel("酸度").first().fill("高");
+    await press("预览品鉴");
+    await press("拒绝并返回");
+    await press("预览品鉴");
+    assert.equal(await page.locator(".journal script").count(), 0);
+    await press("确认保存");
+    await page.locator("dialog").waitFor({ state: "detached" });
+    await press("品鉴手记");
+    await page.getByText("酸度 · 高").waitFor();
+    assert((await page.locator(".journal section").count()) >= 2);
+    await press("关闭");
+    console.log(
+      "C13-C16 journal preview, reject, compare, save and inert text passed",
+    );
     await Promise.all([
       page.waitForResponse(
         (r) =>
