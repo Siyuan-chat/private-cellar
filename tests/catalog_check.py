@@ -64,6 +64,61 @@ class Catalog(loopback.Loopback):
             )
         self.assertEqual(before, self.path.read_bytes())
 
+    def test_media_before_approval(self):
+        import sqlite3
+        from contextlib import closing
+        from unittest.mock import patch
+
+        def payload(color):
+            buf = io.BytesIO()
+            Image.new("RGB", (8, 8), color).save(buf, "PNG")
+            return base64.b64encode(buf.getvalue()).decode()
+
+        def plan(data):
+            p = self.preview(action="media", id=self.ids[0], side="front", data=data)
+            return dict(id=p["id"], digest=p["digest"])
+
+        route = self.path_api + "/approve"
+        first = plan(payload("red"))
+        result = self.call(route, self.o, first)
+        self.assertEqual(self.call(route, self.o, first), result)
+        with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
+            raw, thumb = db.execute("SELECT data,thumb FROM media_asset").fetchone()
+
+            def refused(click, code="CORRUPT_STORAGE"):
+                before = self.path.read_bytes()
+                for _ in range(2):
+                    self.assertEqual(self.call(route, self.o, click, 503), code)
+                    db.execute("BEGIN IMMEDIATE")
+                    db.rollback()
+                    self.assertEqual(self.path.read_bytes(), before)
+
+            for operation in ("retry", "delete", "replace"):
+                for field in ("data", "thumb"):
+                    with self.subTest(operation=operation, field=field):
+                        click = (
+                            first
+                            if operation == "retry"
+                            else plan(
+                                None if operation == "delete" else payload("blue")
+                            )
+                        )
+                        db.execute("UPDATE media_asset SET " + field + "=X'00'")
+                        try:
+                            refused(click)
+                        finally:
+                            db.execute(
+                                "UPDATE media_asset SET data=?,thumb=?", (raw, thumb)
+                            )
+            delete = plan(None)
+            with patch.dict("sys.modules", {"PIL": None}):
+                refused(first, "MEDIA_VALIDATION_UNAVAILABLE")
+                refused(delete, "MEDIA_VALIDATION_UNAVAILABLE")
+            self.call(route, self.o, delete)
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM media_asset").fetchone()[0], 0
+            )
+
     def test_bad_revision(self):
         p = self.preview(action="tag", name="S", color="blue")
         click = dict(id=p["id"], digest=p["digest"])

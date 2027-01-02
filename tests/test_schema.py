@@ -23,6 +23,72 @@ class Migration(unittest.TestCase):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
             return db.execute(sql).fetchone()
 
+    def test_publication_sync(self):
+        for source, dest in [
+            (self.path, self.copy),
+            (self.copy, self.path.with_suffix(".restored")),
+        ]:
+            with (
+                patch.object(schema.os, "fsync", side_effect=OSError),
+                self.assertRaisesRegex(Error, "PUBLICATION_UNCONFIRMED"),
+            ):
+                schema.copy_verified(source, dest)
+            self.assertTrue(dest.exists())
+            with self.assertRaises(FileExistsError):
+                schema.copy_verified(source, dest)
+            with infra.transaction(dest) as (db, _):
+                self.assertEqual(schema.verify(db), (1, 1))
+
+    def test_copy_failure(self):
+        class BrokenSource:
+            def backup(self, target):
+                raise sqlite3.OperationalError("injected")
+
+        with (
+            patch.object(infra, "transaction") as transaction,
+            patch.object(schema, "verify", return_value=(1, 1)),
+        ):
+            transaction.return_value.__enter__.return_value = (BrokenSource(), False)
+            with self.assertRaises(sqlite3.OperationalError):
+                schema.copy_verified(self.path, self.copy)
+        self.assertFalse(self.copy.exists())
+
+    def test_replaced_target(self):
+        def replace(fd):
+            replacement = self.path.with_suffix(".other")
+            replacement.write_bytes(b"other")
+            replacement.replace(self.copy)
+            raise OSError
+
+        with (
+            patch.object(schema.os, "fsync", side_effect=replace),
+            self.assertRaisesRegex(Error, "PUBLICATION_UNCONFIRMED"),
+        ):
+            schema.copy_verified(self.path, self.copy)
+        self.assertEqual(self.copy.read_bytes(), b"other")
+
+    def test_prepublication_failures(self):
+        with (
+            patch.object(schema.os, "link", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            schema.copy_verified(self.path, self.copy)
+        self.assertFalse(self.copy.exists())
+        with (
+            patch.object(
+                schema, "verify", side_effect=[(1, 1), Error("CORRUPT_STORAGE")]
+            ),
+            self.assertRaisesRegex(Error, "CORRUPT_STORAGE"),
+        ):
+            schema.copy_verified(self.path, self.copy)
+        self.assertFalse(self.copy.exists())
+        with (
+            patch.object(schema.os, "fsync", side_effect=OSError),
+            self.assertRaisesRegex(Error, "PUBLICATION_UNCONFIRMED"),
+        ):
+            schema.upgrade(self.path, self.copy)
+        self.assertEqual(self.sql("pragma user_version"), (1,))
+
     def test_interrupted(self):
         install = infra.install
 

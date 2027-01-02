@@ -397,6 +397,10 @@ def handle(service, token, path, post, body):
             check((approve or path == ["reject"]) and set(body) == {"id", "digest"})
             op = body["id"]
             if approve:
+                # Verify the original assets under the write lock, before a replay
+                # can return success or a mutation can remove the last reference.
+                verify_catalog(db, None)
+                service.owner_only(token)
                 saved = db.execute(
                     "SELECT revision,digest FROM operation_record WHERE id=?", (op,)
                 ).fetchone()

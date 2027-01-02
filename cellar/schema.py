@@ -28,21 +28,30 @@ def copy_verified(path, dest):
         Path(str(dest) + suffix).exists() for suffix in ("-wal", "-journal", "-shm")
     ):
         raise FileExistsError
-    with infra.transaction(path) as (src, _):
-        expected = verify(src)
-        with NamedTemporaryFile(dir=dest.parent) as tmp:
-            tmp_path = Path(tmp.name)
-            with closing(sqlite3.connect(tmp_path)) as out:
-                src.backup(out)
-            with infra.transaction(tmp_path) as (copy, _):
-                if verify(copy) != expected:
-                    raise Error("CORRUPT_STORAGE")
-            os.link(tmp_path, dest)
+    # Once linked, a pathname may already belong to another process. Never
+    # unlink it on a sync failure, even after an inode comparison (TOCTOU).
+    published = False
+    try:
+        with ExitStack() as stack:
             fd = os.open(dest.parent, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            stack.callback(os.close, fd)
+            with NamedTemporaryFile(dir=dest.parent) as tmp:
+                tmp_path = Path(tmp.name)
+                with infra.transaction(path) as (src, _):
+                    expected = verify(src)
+                    with closing(sqlite3.connect(tmp_path)) as out:
+                        src.backup(out)
+                with infra.transaction(tmp_path) as (copy, _):
+                    if verify(copy) != expected:
+                        raise Error("CORRUPT_STORAGE")
+                os.link(tmp_path, dest)
+                published = True
+            # Persist both the new name and removal of the staging name.
+            os.fsync(fd)
+    except OSError:
+        if published:
+            raise Error("PUBLICATION_UNCONFIRMED") from None
+        raise
     return expected
 
 
@@ -84,4 +93,11 @@ def main():
         else:
             print(copy_verified(args.file, path))
     except (Error, sqlite3.Error, OSError, ValueError) as exc:
-        parser.exit(1, getattr(exc, "code", "COPY_OR_STORAGE_ERROR") + "\n")
+        code = getattr(exc, "code", "COPY_OR_STORAGE_ERROR")
+        if code == "PUBLICATION_UNCONFIRMED":
+            parser.exit(
+                1,
+                code
+                + " · 目标可能已存在，持久性未确认。请保持停服，核验目标，勿覆盖或直接重试。\n",
+            )
+        parser.exit(1, code + "\n")
