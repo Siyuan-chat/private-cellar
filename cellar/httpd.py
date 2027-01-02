@@ -140,6 +140,14 @@ class Server(ThreadingHTTPServer):
                 if {READ, PREVIEW} <= scopes and g
                 else [],
             )
+        if post and parts in (["inventory", "search"], ["inventory", "counts"]):
+            totals = parts[1] == "counts"
+            require(
+                data.keys()
+                <= ({"filters"} if totals else {"filters", "sort", "limit", "cursor"}),
+                "INVALID_INPUT",
+            )
+            return a.search(t, totals=totals, **data)
         if not post and parts == ["locations"]:
             return a.locations(t)
         if not post and parts == ["history"]:
@@ -337,6 +345,17 @@ class Handler(BaseHTTPRequestHandler):
                 h.get("X-Cellar-Key"),
                 response["request_id"],
             )
+            payload = response["data"]
+            if isinstance(payload, dict):
+                response["snapshot_version"] = payload.get(
+                    "snapshot_version", payload.get("committed_snapshot_version")
+                )
+                bottles = payload.get("bottles", [])
+                if parts[0] == "inventory" and "id" in payload:
+                    bottles = [payload]
+                response["evidence"] = [
+                    b["id"] + "@" + str(b["version"]) for b in bottles
+                ]
         except Exception as exc:
             if isinstance(exc, (ValueError, TypeError, RecursionError, OverflowError)):
                 exc = Error("INVALID_INPUT")
@@ -344,7 +363,9 @@ class Handler(BaseHTTPRequestHandler):
             response["error"] = error
             code = error["code"]
             status = (
-                403
+                429
+                if code == "RESOURCE_LIMIT"
+                else 403
                 if code == "FORBIDDEN"
                 else 404
                 if code in ("RESULT_UNAVAILABLE", "NOT_FOUND", "PREVIEW_NOT_FOUND")

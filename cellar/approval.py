@@ -161,6 +161,7 @@ class LocalService(Authority):
         self.file_id = self.identity()
         self.generation = app.uid()
         self.work = Lock()
+        self.cursors = {}
         self.retired = {}
         self.active = {}
         self.status = {}
@@ -194,12 +195,16 @@ class LocalService(Authority):
 
     def sweep(self):
         super().sweep()
+        for cursor, (session, end, *_) in list(self.cursors.items()):
+            if session not in self.sessions or self.clock() >= end:
+                del self.cursors[cursor]
         for p in list(self.active.values()):
             if self.status[p.id] == "pending" and self.clock() >= p.deadline:
                 self.retire(p, "expired")
 
     def invalidate(self, client_id):
         super().invalidate(client_id)
+        self.sweep()
         for p in list(self.active.values()):
             if p.grant.client_id == client_id and self.status[p.id] == "pending":
                 self.retire(p, "invalidated")
@@ -207,6 +212,7 @@ class LocalService(Authority):
     def close(self):
         with self.work, self.lock:
             super().close()
+            self.cursors.clear()
             for mapping in (
                 self.active,
                 self.status,
@@ -550,4 +556,60 @@ class LocalService(Authority):
                         for b in current
                         if b.slot is not None
                     ],
+                )
+
+    def search(
+        self, token, *, filters=None, sort="id", limit=50, cursor=None, totals=False
+    ):
+        with self.work, self.lock:
+            grant = self.check(token)
+            require(grant and READ in grant.scopes)
+            require(
+                type(limit) is int and 1 <= limit <= 100 and type(sort) is str,
+                "INVALID_INPUT",
+            )
+            require(
+                filters is None
+                or (
+                    type(filters) is dict
+                    and all(
+                        type(v) in (str, int) or v is None for v in filters.values()
+                    )
+                ),
+                "INVALID_INPUT",
+            )
+            with self.verified() as (db, (current, _, events)):
+                result = query("list", grant, current, events, sort, filters)
+                version = infra.snapshot(db)
+                self.check(token)
+                if totals:
+                    return result["counts"]
+                signature = sha256(canonical([filters, sort, limit]).encode()).digest()
+                start = 0
+                if cursor is not None:
+                    page = self.cursors.get(cursor) if type(cursor) is str else None
+                    require(
+                        page and page[0] is token and page[2] == signature,
+                        "INVALID_INPUT",
+                    )
+                    require(page[3] == version, "STALE_VERSION")
+                    start = page[4]
+                end = start + limit
+                rows = result["bottles"]
+                more = None
+                if end < len(rows):
+                    require(len(self.cursors) < 2048, "RESOURCE_LIMIT")
+                    more = app.uid()
+                    self.cursors[more] = (
+                        token,
+                        self.clock() + 120,
+                        signature,
+                        version,
+                        end,
+                    )
+                return dict(
+                    snapshot_version=version,
+                    counts=result["counts"],
+                    bottles=rows[start:end],
+                    next_cursor=more,
                 )

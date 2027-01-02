@@ -243,6 +243,7 @@ RECOVERY = {
     "NOT_INITIALIZED": "initialize",
     "NOT_FOUND": "refresh",
     "UNSUPPORTED_SCHEMA": "stop",
+    "RESOURCE_LIMIT": "wait_or_release_resources",
     "FORBIDDEN": "check_permissions",
     "APPROVAL_REQUIRED": "wait_owner",
     "APPROVAL_REJECTED": "stop",

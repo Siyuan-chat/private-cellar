@@ -24,7 +24,7 @@ class Loopback(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "synthetic.db"
+        self.path = Path(tmp.name) / ".private-cellar" / "cellar.sqlite3"
         self.cli = Service(self.path, "local", lambda _: True)
         self.cli.execute(Command("init", "i", capacity=4))
         self.vault = {}
