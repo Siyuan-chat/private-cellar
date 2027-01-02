@@ -17,7 +17,9 @@ sys.addaudithook(offline)
 
 def rows(path):
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == (
+            2 if sys.argv[1] == "upgrade" else 1
+        )
         return {
             name: db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()
             for name in ("cabinet", "release", "bottle", "event", "receipt")
@@ -30,9 +32,25 @@ def check(mode):
 
     path = Path("fixture.sqlite3")
     old = Path("expected.txt")
-    assert mode in ("seed", "check", "reverse")
+    assert mode in ("seed", "check", "reverse", "upgrade", "reject", "restored")
     assert path.exists() == (mode != "seed")
     service = Service(path, "local", lambda _: True)
+
+    if mode == "upgrade":
+        from cellar.schema import upgrade
+
+        upgrade(path, Path("original"))
+        upgrade(path, Path("original"))
+    if mode == "reject":
+        before = path.read_bytes()
+        try:
+            service.read(True, True)
+        except Error as e:
+            assert e.code == "UNSUPPORTED_SCHEMA"
+        else:
+            raise AssertionError("old program accepted v2")
+        assert path.read_bytes() == before
+        return
 
     def submit(cmd):
         version, result = service.execute(cmd)
@@ -79,6 +97,9 @@ def check(mode):
     else:
         raise AssertionError("A05")
     assert rows(path) == before
+    if mode == "restored":
+        print("M01-M12 cross-version rollback verified")
+        return
     from cellar.approval import LocalService
     from cellar.identity import SCOPES
 

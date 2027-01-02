@@ -18,4 +18,22 @@ clean/bin/python -m pip install --no-index wheels/*.whl
 PYTHONPATH="$work/base" clean/bin/python -S compat_m0.py seed
 clean/bin/python -I compat_m0.py check
 PYTHONPATH="$work/base" clean/bin/python -S compat_m0.py reverse
+mkdir migration
+cp compat_m0.py migration/
+(
+ cd migration
+ PYTHONPATH="$work/base" ../clean/bin/python -S compat_m0.py seed
+ ../clean/bin/python -I compat_m0.py upgrade
+ PYTHONPATH="$work/base" ../clean/bin/python -S compat_m0.py reject
+ mv fixture.sqlite3 preserved-v2
+ mkdir -p "$HOME/.private-cellar"
+ ../clean/bin/cellar-schema restore original
+ ../clean/bin/cellar-schema verify
+ ../clean/bin/cellar-schema upgrade
+ ../clean/bin/cellar-schema backup verified-v2
+ mv "$HOME/.private-cellar/cellar.sqlite3" upgraded
+ ../clean/bin/cellar-schema restore original
+ mv "$HOME/.private-cellar/cellar.sqlite3" fixture.sqlite3
+ PYTHONPATH="$work/base" ../clean/bin/python -S compat_m0.py restored
+)
 PATH="$work/clean/bin:$PATH" clean/bin/python "$root/tests/installed_cli.py"

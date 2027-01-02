@@ -5,7 +5,12 @@ import subprocess
 from pathlib import Path
 import loopback
 
-case = loopback.Loopback()
+
+class LargeRack(loopback.Loopback):
+    capacity = 52
+
+
+case = LargeRack()
 try:
     case.setUp()
     client = case.pair()
@@ -43,6 +48,8 @@ try:
         "move",
         "finish",
         "receive",
+        "receive",
+        "move",
     ]
 finally:
     case.doCleanups()

@@ -39,6 +39,15 @@ const [origin, code, operation] = JSON.parse(
     if (!operation) {
       await page.locator("#rack[aria-pressed=true]").waitFor();
       assert.match(await page.innerText("#slot3"), /Synthetic/);
+      await page.getByText(/Sample Tag · 2/).waitFor();
+      await page
+        .locator(".single button")
+        .filter({ hasText: "冰箱" })
+        .waitFor();
+      await page.click("#wall");
+      await page.waitForFunction(
+        () => document.querySelector("article img")?.naturalWidth === 80,
+      );
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
       console.log("Restart: preferred rack and inventory restored");

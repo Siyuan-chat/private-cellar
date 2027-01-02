@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 from .application import uid
+from . import catalog
 from .approval import LocalService, InventoryRead
 from .contracts import error_response, response_base
 from .domain import Command, Error
@@ -137,6 +138,8 @@ class Server(ThreadingHTTPServer):
                 return dict(logged_out=True)
         if parts[0] == "owner":
             require(g is None)
+            if parts[1:2] == ["catalog"]:
+                return catalog.handle(a, t, parts[2:], post, data)
             if parts == ["owner", "view"]:
                 if post:
                     fields(data, "view")
@@ -281,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         self.send_header("Connection", "close")
         self.end_headers()
@@ -341,7 +344,13 @@ class Handler(BaseHTTPRequestHandler):
                     "INVALID_INPUT",
                 )
                 size = int(h.get("Content-Length", "0"))
-                require(0 < size <= 65536, "INVALID_INPUT")
+                limit = (
+                    6000000
+                    if parts == ["owner", "catalog", "preview"]
+                    and self.server.is_owner(token)
+                    else 65536
+                )
+                require(0 < size <= limit, "INVALID_INPUT")
                 raw = self.rfile.read(size)
                 require(len(raw) == size, "INVALID_INPUT")
                 data = json.loads(raw.decode(), object_pairs_hook=unique)

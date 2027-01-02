@@ -15,4 +15,6 @@ clean/bin/cellar-serve --help
 PATH="$PWD/clean/bin:$PATH" clean/bin/python "$root/tests/launcher.py"
 clean/bin/python "$root/tests/loopback.py" -v
 PATH="$PWD/clean/bin:$PATH" clean/bin/python "$root/tests/stdio_acceptance.py" -v
+clean/bin/python -m pip install --no-index "$root"/dist/media/*.whl
+clean/bin/python "$root/tests/catalog_check.py"
 clean/bin/python "$root/tests/browser.py"

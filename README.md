@@ -1,8 +1,8 @@
 # Private Cellar
 
-An agent-native, local-first wine cellar manager. M0 offline CLI.
+An agent-native, local-first wine cellar manager. Offline inventory and local Web collection.
 
-私人酒窖管理工具。记录每一瓶的去向，安排季度采购和长期陈年，在自己决定的范围内分享品鉴体验。当前可运行范围为 M0 单柜库存 CLI。采购、品鉴、导入与交流仍是设计。
+私人酒窖管理工具。记录每一瓶的去向，安排季度采购和长期陈年，在自己决定的范围内分享品鉴体验。当前支持单柜库存 CLI、本机 HTTP、MCP stdio 与 Web 收藏管理，升级见下方 M1c-2。采购、品鉴、导入与交流仍是设计。
 
 ## 从这里开始
 
@@ -108,7 +108,7 @@ python -m pip install --no-build-isolation --no-deps .
 cellar-serve --help
 ```
 
-仅在本机专用账户下使用已初始化的 v1 合成库。首次建立系统登记用 `cellar-serve --register`，已有登记用 `cellar-serve`。访问终端显示的本机地址，在页面输入一次性码。切勿向 Agent 提供 Owner 码、终端或浏览器控制权。回车重发新码，输入 q 并回车停服。页面可配对、逐条复核存量客户端、批准、拒绝、撤权、核验及恢复执行记录。详见[本地 HTTP 接口和验收](docs/http.md)。
+仅在本机专用账户下使用已初始化的 v1 或 v2 合成库。首次建立系统登记用 `cellar-serve --register`，已有登记用 `cellar-serve`。访问终端显示的本机地址，在页面输入一次性码。切勿向 Agent 提供 Owner 码、终端或浏览器控制权。回车重发新码，输入 q 并回车停服。页面可配对、逐条复核存量客户端、批准、拒绝、撤权、核验及恢复执行记录。详见[本地 HTTP 接口和验收](docs/http.md)。
 
 开发验收不需要创建系统登记。在上面的依赖准备完成后使用系统 Chrome 执行 `bash tests/http_offline.sh`。它会重建资源和干净 wheel，在临时目录仅用模拟凭据运行。原有 55 项禁止任何 socket，回环测试独立运行。回退时先停服，保留本机登记和系统密钥，使用 M1a-2 封版提交 2fd0176793a239293a913b36a445cf7c3babfa15 重建虚拟环境。无需数据库迁移。
 
@@ -121,3 +121,22 @@ cellar-serve --help
 ## M1c-1 Web 库存
 
 沿用上方 M1b-1 构建、安装与登录步骤，更新已有安装时重新构建前端并重新安装 wheel。首页提供酒标墙、库存表格、柜位图和逐瓶操作。详见[操作、审批、验收与回退](docs/inventory.md)。
+
+## M1c-2 收藏与 Schema v2
+
+前端按 M1b-1 步骤构建。用 `python -m pip install '.[media]'` 安装本机图片支持（Pillow 11.3.0，HPND，解码及生成缩略图）。CLI 基础能力仍只需标准库。新库 init 自动创建 v2。已有 v1 可继续使用原库存入口，不自动升级。
+
+先停止服务、MCP 和所有写入，保留原目录与登记。以下命令只在本机目标账户执行。upgrade 自动生成并核验同目录下的 cellar.v1.bak，已有文件不会被覆盖。也可指定新的备份文件名。
+
+```sh
+cellar-schema verify
+cellar-schema upgrade
+cellar-schema verify
+cellar-serve
+```
+
+首次登记仍需 --register。管理收藏可编辑标签、手动及智能列表、柜外位置。逐瓶详情进入档案与酒标，单瓶和同款可分别管理正背标。批量操作前检查完整名单，列表全部成员可能包含已喝完和当前隐藏的瓶。
+
+**回退会舍弃恢复点后的新增记录。** 先停服，使用 `cellar-schema backup preserved-v2.sqlite3` 保全 v2（含图片），再将原数据库及其 WAL、SHM、journal 如有一并移至独立保留目录。保持原登记和系统凭据不变。用本版 `cellar-schema restore ~/.private-cellar/cellar.v1.bak` 恢复到空目标，verify 核对版本及快照，再切回 M1c-1 封版程序执行 history --verify。禁止直接改版本号或覆盖现库。备份不是凭据备份，不能用于克隆登录身份。
+
+[迁移决策](docs/adr/003-catalog.md) · [接口与验收](docs/catalog.md)

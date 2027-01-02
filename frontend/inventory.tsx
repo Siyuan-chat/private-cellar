@@ -1,4 +1,13 @@
-import { useState, useRef, useEffect, ReactNode } from "react";
+import {
+  Catalog,
+  FiltersBar,
+  empty,
+  match,
+  Photo,
+  cover,
+  Editor,
+} from "./catalog";
+import { useState, useRef, useLayoutEffect, useEffect, ReactNode } from "react";
 import { Bottle, Call, message } from "./src";
 import "./inventory.css";
 
@@ -27,7 +36,7 @@ const states: Record<string, string> = {
   finished: "已喝完",
 };
 const year = (b: Bottle) => (b.vintage === "unknown" ? "年份未知" : b.vintage);
-const place = (b: Bottle) =>
+const basicPlace = (b: Bottle) =>
   b.slot
     ? "格位 " + b.slot
     : b.state === "finished"
@@ -35,7 +44,7 @@ const place = (b: Bottle) =>
       : "柜外 · 未细分";
 const cell = (b: Bottle, k: Field) =>
   k === "slot"
-    ? place(b)
+    ? basicPlace(b)
     : k === "state"
       ? states[b.state]
       : k === "vintage"
@@ -51,13 +60,20 @@ function Drawer({
   title: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
     return () => el.close();
   }, []);
   return (
-    <dialog ref={ref} onCancel={close} aria-label={title}>
+    <dialog
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      aria-label={title}
+    >
       <div className="bar">
         <h2>{title}</h2>
         <button onClick={close}>关闭</button>
@@ -122,6 +138,16 @@ export function Collection({
   const [hidden, hide] = useState<Field[]>(["version", "release_id"]),
     [sort, order] = useState<[Field, number][]>([]),
     [page, jump] = useState(0);
+  const [catalog, store] = useState<Catalog | null>(null),
+    [facets, refine] = useState(empty),
+    [reload, refresh] = useState(0);
+  function place(b: Bottle) {
+    return (
+      catalog?.locations.find((x) => x.id === catalog.places[b.id])?.name ||
+      basicPlace(b)
+    );
+  }
+  const attempt = useRef<{ body: string; key: string }>();
   const saves = useRef(Promise.resolve()),
     initialized = useRef(false);
   useEffect(() => {
@@ -137,6 +163,11 @@ export function Collection({
     async function load() {
       try {
         const next = await api<Snapshot>("inventory");
+        const c = await api<Catalog | null>("owner/catalog");
+        if (!current) return;
+        if (c && c.snapshot_version !== next.snapshot_version)
+          throw Error("STALE_VERSION");
+        store(c);
         if (!initialized.current) {
           const pref = await api<View>("owner/view");
           if (!current) return;
@@ -162,13 +193,14 @@ export function Collection({
     return () => {
       current = false;
     };
-  }, [active]);
+  }, [active, reload]);
   if (!data) return <p role="status">{note || "正在核对库存…"}</p>;
   const { capacity, bottles, counts, snapshot_version } = data;
   const slots = new Map(bottles.filter((b) => b.slot).map((b) => [b.slot, b]));
   const chosen = new Set(selected.map((b) => b.id));
   const rows = bottles.filter(
     (b) =>
+      (!catalog || match(catalog, b, facets)) &&
       (!state ||
         (state === "held" ? b.state !== "finished" : state === b.state)) &&
       (!zone ||
@@ -186,6 +218,8 @@ export function Collection({
       });
       if (n) return d * n;
     }
+    const group = catalog?.lists.find((x) => x.id === facets.list);
+    if (group) return group.ids.indexOf(a.id) - group.ids.indexOf(b.id);
     return a.id.localeCompare(b.id);
   });
   const groups = new Map<string, Bottle[]>();
@@ -214,6 +248,7 @@ export function Collection({
       .catch(() => tell("视图偏好未保存。"));
   }
   function clear() {
+    refine(empty);
     search("");
     filter("");
     locate("");
@@ -257,15 +292,34 @@ export function Collection({
   async function preview(command: object) {
     wait(true);
     fail("");
+    const body = JSON.stringify({ snapshot_version, command });
+    if (attempt.current?.body !== body)
+      attempt.current = { body, key: crypto.randomUUID() };
+    const key = attempt.current.key;
     try {
       const p = await api<{ preview_id: string }>("owner/proposals", {
         snapshot_version,
-        command: { ...command, idempotency_key: crypto.randomUUID() },
+        command: { ...command, idempotency_key: key },
       });
       open("");
+      attempt.current = undefined;
       review(p.preview_id);
     } catch (e) {
-      fail(message(e));
+      if (e instanceof TypeError) {
+        try {
+          const q = await api<{
+            items: { idempotency_key: string; preview_id: string }[];
+          }>("owner/approvals");
+          const found = q.items.find((i) => i.idempotency_key === key);
+          if (found) {
+            attempt.current = undefined;
+            open("");
+            review(found.preview_id);
+            return;
+          }
+        } catch {}
+        fail("提案响应丢失，请先核对待审批和执行记录。业务键 " + key);
+      } else fail(message(e));
     } finally {
       wait(false);
     }
@@ -339,6 +393,24 @@ export function Collection({
         </select>
         <button onClick={clear}>清除筛选</button>
       </div>
+      {catalog ? (
+        <FiltersBar
+          c={catalog}
+          f={facets}
+          set={(f) => {
+            if (f.list !== facets.list) {
+              filter("");
+              order([]);
+            }
+            refine(f);
+          }}
+          manage={() => open("manage")}
+          all={bottles}
+          choose={select}
+        />
+      ) : (
+        <p>当前为 v1，请停服备份并升级后管理收藏。</p>
+      )}
       <div className="bar selection">
         <small>
           匹配 {groups.size} 款 · {rows.length} 瓶
@@ -372,7 +444,20 @@ export function Collection({
               opened = list.filter((x) => x.state === "opened").length;
             return (
               <article key={id}>
-                <Label b={b} />
+                <Photo api={api} asset={cover(catalog, b)}>
+                  <Label b={b} />
+                </Photo>
+                {catalog?.metadata[b.release_id] && (
+                  <small>
+                    {[
+                      catalog.metadata[b.release_id].producer,
+                      catalog.metadata[b.release_id].region,
+                      catalog.metadata[b.release_id].color,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                )}
                 <h2>
                   <bdi>{b.wine}</bdi>
                 </h2>
@@ -435,6 +520,8 @@ export function Collection({
                             <button onClick={() => open(b.id)}>
                               <bdi>{b.wine}</bdi> ›
                             </button>
+                          ) : k === "slot" ? (
+                            place(b)
                           ) : (
                             cell(b, k)
                           )}
@@ -522,7 +609,7 @@ export function Collection({
               );
             })}
           </div>
-          <h2>柜外 · 未细分</h2>
+          <h2>柜外</h2>
           {!rows.some((b) => !b.slot && b.state !== "finished") && (
             <p>无匹配的柜外藏酒</p>
           )}
@@ -543,18 +630,35 @@ export function Collection({
         <Drawer
           close={close}
           title={
-            bottle
-              ? "单瓶详情"
-              : panel === "settings"
-                ? "显示设置"
-                : panel === "list"
-                  ? "完整选择清单"
-                  : panel.startsWith("empty")
-                    ? "空位 " + panel.slice(5)
-                    : "收货入柜"
+            panel === "manage"
+              ? "管理收藏"
+              : panel.startsWith("edit:")
+                ? "酒款与实瓶"
+                : bottle
+                  ? "单瓶详情"
+                  : panel === "settings"
+                    ? "显示设置"
+                    : panel === "list"
+                      ? "完整选择清单"
+                      : panel.startsWith("empty")
+                        ? "空位 " + panel.slice(5)
+                        : "收货入柜"
           }
         >
-          {panel === "settings" ? (
+          {catalog && (panel === "manage" || panel.startsWith("edit:")) ? (
+            <Editor
+              api={api}
+              c={catalog}
+              all={bottles}
+              selected={selected}
+              b={bottles.find((x) => x.id === panel.slice(5))}
+              done={() => {
+                open("");
+                refine(empty);
+                refresh((x) => x + 1);
+              }}
+            />
+          ) : panel === "settings" ? (
             <>
               <p>表格可见列 · 当前会话</p>
               {fields.map((k) => (
@@ -592,14 +696,36 @@ export function Collection({
             ))
           ) : bottle ? (
             <>
-              <Label b={bottle} />
+              <Photo api={api} asset={cover(catalog, bottle)}>
+                <Label b={bottle} />
+              </Photo>
               <h2>
                 <bdi>{bottle.wine}</bdi>
               </h2>
               <p>
                 {states[bottle.state]} · {place(bottle)}
               </p>
-              <p>生产者未知　产区未知</p>
+              <p>
+                生产者{" "}
+                {catalog?.metadata[bottle.release_id]?.producer || "未知"}　产区{" "}
+                {catalog?.metadata[bottle.release_id]?.region || "未知"}
+              </p>
+              {catalog && (
+                <>
+                  <p>
+                    {catalog.tags
+                      .filter((t) => t.ids.includes(bottle.id))
+                      .map((t) => t.name)
+                      .join(" · ")}
+                  </p>
+                  <button
+                    id="editBottle"
+                    onClick={() => open("edit:" + bottle.id)}
+                  >
+                    酒款档案 · 酒标 · 位置
+                  </button>
+                </>
+              )}
               <p>
                 酒瓶 ID　{bottle.id} · v{bottle.version}
               </p>
@@ -724,6 +850,26 @@ export function Collection({
             </form>
           )}
           <p role="alert">{error}</p>
+          {error && attempt.current && (
+            <div className="bar">
+              <button
+                onClick={() => {
+                  open("");
+                  review("");
+                }}
+              >
+                查看待审批
+              </button>
+              <button
+                onClick={() => {
+                  attempt.current = undefined;
+                  fail("");
+                }}
+              >
+                放弃原键，重新生成
+              </button>
+            </div>
+          )}
         </Drawer>
       )}
     </div>

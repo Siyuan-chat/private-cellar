@@ -1,4 +1,5 @@
 import json
+from functools import lru_cache
 
 import sqlite3
 from contextlib import contextmanager, closing
@@ -37,17 +38,11 @@ def transaction(path, write=False, init=False):
                 if not write:
                     yield None, True
                     return
-                # executescript would implicitly commit the migration early.
-                sql = ""
-                for line in (
-                    Path(__file__).with_name("001.sql").read_text().splitlines(True)
-                ):
-                    sql += line
-                    if sqlite3.complete_statement(sql):
-                        db.execute(sql)
-                        sql = ""
-            elif version != 1:
+                for step in range(1, MAX_SUPPORTED_SCHEMA + 1):
+                    install(db, step)
+            elif version not in (1, 2):
                 raise Error("UNSUPPORTED_SCHEMA" if version else "NOT_INITIALIZED")
+            validate_schema(db, version or MAX_SUPPORTED_SCHEMA)
             yield db, version == 0
 
 
@@ -65,7 +60,14 @@ def bottles(db):
     return [Bottle(**row) for row in rows]
 
 
+def revision(db):
+    if db.execute("pragma user_version").fetchone()[0] == 2:
+        return db.execute("select revision from domain_revision").fetchone()[0]
+
+
 def save(db, b):
+    if (b.slot or b.state == "finished") and revision(db) is not None:
+        db.execute("DELETE FROM bottle_location_detail WHERE id=?", (b.id,))
     db.execute(
         """INSERT INTO bottle VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                state=excluded.state,slot=excluded.slot,version=excluded.version""",
@@ -95,3 +97,42 @@ def capacity(db):
     if len(rows) != 1 or type(rows[0][0]) is not int or not 1 <= rows[0][0] <= 10**9:
         raise Error("CORRUPT_STORAGE")
     return rows[0][0]
+
+
+MAX_SUPPORTED_SCHEMA = 2
+
+
+def install(db, step):
+    sql = ""
+    for line in (
+        Path(__file__).with_name(f"{step:03d}.sql").read_text().splitlines(True)
+    ):
+        sql += line
+        if sqlite3.complete_statement(sql):
+            db.execute(sql)
+            sql = ""
+
+
+def layout(db):
+    return dict(db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
+
+
+@lru_cache(None)
+def expected(version):
+    with closing(sqlite3.connect(":memory:")) as db:
+        for step in range(1, version + 1):
+            install(db, step)
+        return layout(db)
+
+
+def validate_schema(db, version):
+    actual = layout(db)
+    if any(actual.get(k) != v for k, v in expected(version).items()) or (
+        version == 1 and "domain_revision" in actual
+    ):
+        raise Error("CORRUPT_STORAGE")
+    if (
+        version == 2
+        and not db.execute("SELECT 1 FROM domain_revision WHERE id=1").fetchone()
+    ):
+        raise Error("CORRUPT_STORAGE")

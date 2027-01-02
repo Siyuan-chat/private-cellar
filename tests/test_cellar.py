@@ -218,7 +218,9 @@ import cellar.cli as cli
             for sql in ("DELETE FROM event", "UPDATE event SET kind='move'"):
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute(sql)
-            db.execute("PRAGMA user_version=2")
+            from cellar.infra import MAX_SUPPORTED_SCHEMA
+
+            db.execute(f"PRAGMA user_version={MAX_SUPPORTED_SCHEMA + 1}")
         db.close()
         with self.assertRaisesRegex(Error, "UNSUPPORTED_SCHEMA"):
             self.service.read()

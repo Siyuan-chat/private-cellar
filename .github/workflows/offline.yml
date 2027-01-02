@@ -64,6 +64,7 @@ jobs:
       - name: Stage locked wheel and browser test tools
         run: |
           python -m pip install -r requirements-dev.txt
+          python -m pip download --only-binary=:all: --no-deps --dest dist/media Pillow==11.3.0
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
       - name: Installed service, CLI, MCP stdio and browser with loopback only
         run: |

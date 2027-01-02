@@ -26,7 +26,7 @@ class Loopback(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / ".private-cellar" / "cellar.sqlite3"
         self.cli = Service(self.path, "local", lambda _: True)
-        self.cli.execute(Command("init", "i", capacity=4))
+        self.cli.execute(Command("init", "i", capacity=getattr(self, "capacity", 4)))
         self.vault = {}
         self.now = 0
         self.start(True)

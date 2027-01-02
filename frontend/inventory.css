@@ -292,3 +292,84 @@ dialog [role="alert"] {
     grid-template-columns: 1fr;
   }
 }
+.facets {
+  margin-top: 14px;
+  gap: 8px;
+}
+.facets select,
+.editor select,
+.editor input {
+  max-width: 100%;
+  min-width: 0;
+}
+.editor fieldset,
+.editor form,
+.editor label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.editor label:has(input[type="checkbox"]) {
+  display: flex;
+}
+.editor section {
+  padding: 14px;
+}
+.editor h3 {
+  margin: 0 0 10px;
+}
+.editor button[aria-pressed="true"],
+.chip[aria-pressed="true"] {
+  background: var(--wine);
+  color: white;
+}
+.chip:before,
+.editor h3[class]:before {
+  content: "";
+  display: inline-block;
+  height: 10px;
+  width: 10px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--dot);
+}
+.wine {
+  --dot: #a54b63;
+}
+.blue {
+  --dot: #578298;
+}
+.gold {
+  --dot: #cfad6c;
+}
+.amber {
+  --dot: #d27923;
+}
+.olive {
+  --dot: #718458;
+}
+.thumb,
+.original {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  background: #eee9df;
+}
+.thumb {
+  height: 218px;
+}
+.zoom {
+  width: 100%;
+}
+.rule {
+  background: #f7f5f0;
+  padding: 12px;
+}
+.editor [role="alert"]:not(:empty) {
+  position: sticky;
+  top: 0;
+  background: white;
+  color: var(--wine);
+  padding: 12px;
+  z-index: 1;
+}

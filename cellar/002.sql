@@ -1,0 +1,14 @@
+CREATE TABLE domain_revision(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0));
+INSERT INTO domain_revision VALUES(1,0);
+CREATE TABLE operation_record(id TEXT PRIMARY KEY, revision INTEGER UNIQUE NOT NULL, action TEXT NOT NULL, snapshot INTEGER NOT NULL, digest TEXT NOT NULL);
+CREATE TABLE release_metadata(id TEXT PRIMARY KEY REFERENCES release, producer TEXT, country TEXT, region TEXT, color TEXT CHECK(color IN ('红','白','桃红','其他')), appellation TEXT, classification TEXT, metadata_version INTEGER NOT NULL);
+CREATE TABLE external_location(id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+INSERT INTO external_location VALUES('fridge','冰箱'),('table','餐桌'),('temporary','临时存放'),('unknown','位置待核实');
+CREATE TABLE bottle_location_detail(id TEXT PRIMARY KEY REFERENCES bottle, location TEXT NOT NULL REFERENCES external_location);
+CREATE TABLE tag(id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, color TEXT NOT NULL);
+CREATE TABLE bottle_tag(tag TEXT REFERENCES tag ON DELETE CASCADE, bottle TEXT REFERENCES bottle, PRIMARY KEY(tag,bottle));
+CREATE TABLE collection(id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL, rules TEXT, version INTEGER NOT NULL);
+CREATE TABLE collection_item(list TEXT REFERENCES collection ON DELETE CASCADE, bottle TEXT REFERENCES bottle, position INTEGER NOT NULL, PRIMARY KEY(list,bottle), UNIQUE(list,position));
+CREATE TABLE media_asset(id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, thumb BLOB NOT NULL);
+CREATE TABLE media_link(target TEXT NOT NULL, side TEXT NOT NULL CHECK(side IN ('front','back')), asset TEXT NOT NULL REFERENCES media_asset, PRIMARY KEY(target,side));
+PRAGMA user_version=2;

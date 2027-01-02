@@ -103,6 +103,7 @@ class Service:
             if cached:
                 return cached
             version = infra.snapshot(db)
+            catalog_revision = infra.revision(db) if db else None
             current, changed = plan(db, cmd, current, capacity)
         after = [b for b in current if b.id != cmd.bottle_id] + changed
         proposal = Proposal(
@@ -129,7 +130,9 @@ class Service:
                 return cached
             if monotonic() >= expires:
                 raise Error("APPROVAL_EXPIRED")
-            if infra.snapshot(db) != version:
+            if infra.snapshot(db) != version or (
+                not fresh and infra.revision(db) != catalog_revision
+            ):
                 raise Error("STALE_VERSION", "snapshot_version")
             return _persist(db, actor, cmd, changed, after, version, uid())
 

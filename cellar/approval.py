@@ -42,6 +42,7 @@ class Plan:
     created: float
     deadline: float
     generation: str
+    catalog_revision: object
 
     @property
     def key(self):
@@ -167,6 +168,7 @@ class LocalService(Authority):
         self.generation = app.uid()
         self.work = Lock()
         self.cursors = {}
+        self.drafts = {}
         self.retired = {}
         self.active = {}
         self.status = {}
@@ -200,6 +202,9 @@ class LocalService(Authority):
 
     def sweep(self):
         super().sweep()
+        for token, draft in list(self.drafts.items()):
+            if token not in self.sessions or self.clock() >= draft[2]:
+                del self.drafts[token]
         for cursor, (session, end, *_) in list(self.cursors.items()):
             if session not in self.sessions or self.clock() >= end:
                 del self.cursors[cursor]
@@ -218,6 +223,7 @@ class LocalService(Authority):
         with self.work, self.lock:
             super().close()
             self.cursors.clear()
+            self.drafts.clear()
             for mapping in (
                 self.active,
                 self.status,
@@ -429,6 +435,7 @@ class LocalService(Authority):
             time(),
             self.clock() + 300,
             self.generation,
+            infra.revision(db),
         )
         if old:
             self.status.pop(old.id, None)
@@ -507,7 +514,8 @@ class LocalService(Authority):
                         require(
                             infra.snapshot(db) == p.version
                             and tuple(current) == p.current
-                            and capacity == p.capacity,
+                            and capacity == p.capacity
+                            and infra.revision(db) == p.catalog_revision,
                             "STALE_VERSION",
                         )
                     result = app._persist(
