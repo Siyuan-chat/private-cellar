@@ -19,6 +19,7 @@ from .domain import Command, Error, counts
 from .identity import (
     Authority,
     Grant,
+    SCOPES,
     READ,
     LOCATION,
     HISTORY,
@@ -326,13 +327,46 @@ class LocalService(Authority):
                     )
                 return query(method, g, current, events, capacity, **options)
 
+    def owner_grant(self):
+        actor = "/".join(("svc1", self.cabinet, self.owner, self.owner, self.owner))
+        return Grant(actor, self.owner, 1, SCOPES)
+
+    def owner_propose(self, token, cmd, version, request_id):
+        with self.work, self.lock:
+            self.owner_only(token)
+            with self.verified() as (db, (current, capacity, _)):
+                self.owner_only(token)
+                require(type(version) is int, "INVALID_INPUT")
+                require(version == infra.snapshot(db), "STALE_VERSION")
+                return self.propose(
+                    db, self.owner_grant(), cmd, current, capacity, False, request_id
+                )
+
+    def view_preference(self, token, view=None):
+        with self.lock:
+            self.owner_only(token)
+            path = self.file.with_name("view")
+            allowed = ("wall", "table", "rack")
+            if view is None:
+                if not path.is_file() or path.is_symlink():
+                    return "wall"
+                with path.open("rb") as stream:
+                    value = stream.read(6)
+                return next((v for v in allowed if v.encode() == value), "wall")
+            require(view in allowed, "INVALID_INPUT")
+            tmp = self.file.with_name(app.uid())
+            with tmp.open("x") as stream:
+                stream.write(view)
+            tmp.replace(path)
+            return view
+
     def summary(self, p, version):
         if self.status[p.id] == "pending":
             if self.clock() >= p.deadline:
                 self.status[p.id] = "expired"
-            elif (
-                p.version != version
-                or self.clients[p.grant.client_id]["revision"] != p.grant.revision
+            elif p.version != version or (
+                p.grant != self.owner_grant()
+                and self.clients[p.grant.client_id]["revision"] != p.grant.revision
             ):
                 self.status[p.id] = "invalidated"
         if self.status[p.id] == "unknown":
@@ -412,7 +446,8 @@ class LocalService(Authority):
         ):
             raise Error("APPROVAL_EXPIRED")
         require(p, "PREVIEW_NOT_FOUND")
-        self.current(p.grant)
+        if p.grant != self.owner_grant():
+            self.current(p.grant)
         if self.status[p.id] == "pending" and self.clock() >= p.deadline:
             self.retire(p, "expired")
             raise Error("APPROVAL_EXPIRED")
@@ -431,7 +466,8 @@ class LocalService(Authority):
 
     def guard(self, owner, p, db):
         self.owner_only(owner)
-        self.current(p.grant)
+        if p.grant != self.owner_grant():
+            self.current(p.grant)
         self.bound(db)
         require(
             self.active[p.key] is p

@@ -1,0 +1,294 @@
+:root {
+  background: #f7f5f0;
+  color: #242320;
+  --wine: #702b3a;
+  --line: #e5e0d7;
+}
+.wrap {
+  width: min(1240px, 92%);
+}
+header {
+  background: #292924;
+  border-bottom: 3px solid #b29259;
+}
+nav {
+  margin: 15px 0 24px;
+}
+.collection button,
+.collection select,
+.collection input {
+  font: inherit;
+  font-size: 14px;
+  padding: 9px 13px;
+  border-radius: 6px;
+}
+.collection select {
+  border: 1px solid #c6c4b8;
+  background: white;
+  color: #31392e;
+  min-height: 43px;
+}
+.collection input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  cursor: pointer;
+}
+.summary span {
+  font-weight: 600;
+  color: #53634d;
+}
+.summary small,
+.selection small,
+.collection h2 {
+  margin-right: auto;
+}
+.tools {
+  margin: 22px 0 12px;
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+}
+.tools input {
+  flex: 1;
+  min-width: 210px;
+}
+.switch {
+  background: #ece9e0;
+  border-radius: 8px;
+  padding: 4px;
+  display: flex;
+}
+.switch button {
+  background: none;
+  border: none;
+}
+.switch [aria-pressed="true"] {
+  background: white;
+  color: var(--wine);
+  box-shadow: 0 1px 5px #372a1e22;
+  font-weight: bold;
+}
+.selection {
+  min-height: 46px;
+  margin-bottom: 14px;
+}
+.gallery,
+.rack {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 273px), 1fr));
+  gap: 22px;
+  align-items: start;
+}
+article {
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 4px 12px #57422608;
+}
+.paper {
+  display: grid;
+  place-items: center;
+  background: #eee9df;
+  padding: 21px 0;
+  border-radius: 7px;
+  color: var(--wine);
+}
+article:nth-child(3n + 2) .paper {
+  background: #e3e7dd;
+  color: #42523d;
+}
+article:nth-child(3n) .paper {
+  background: #eee3de;
+  color: #764931;
+}
+.paper > div {
+  width: 164px;
+  text-align: center;
+  padding: 16px;
+  background: #fffcf5;
+  border: 1px solid #d4c29d;
+  outline: 1px solid #d4c29d;
+  outline-offset: -6px;
+  box-shadow: 1px 5px 10px #51351616;
+}
+.paper small {
+  font:
+    11px Georgia,
+    serif;
+  letter-spacing: 1px;
+  color: inherit;
+}
+.paper svg {
+  display: block;
+  margin: 6px auto;
+}
+.paper em {
+  display: block;
+  font:
+    32px Georgia,
+    serif;
+}
+article h2 {
+  font-family: Georgia, "Songti SC", serif;
+}
+article p {
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.single {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+}
+.single button,
+td button,
+th button {
+  border: 0;
+  background: none;
+  text-align: left;
+  flex: 1;
+  color: var(--wine);
+}
+.scroll {
+  overflow: auto;
+  max-height: 62vh;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+table {
+  width: 100%;
+  background: white;
+  border-spacing: 0;
+  font-size: 14px;
+}
+td,
+th {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  text-align: left;
+}
+th {
+  position: sticky;
+  top: 0;
+  background: #eceae3;
+}
+td:first-child {
+  width: 42px;
+}
+td button {
+  white-space: normal;
+  min-width: 145px;
+  max-width: 320px;
+}
+.rack {
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 10px;
+  margin: 16px 0 32px;
+  align-items: stretch;
+}
+.rack > div {
+  border: 1px solid #c5b493;
+  border-radius: 8px;
+  background: white;
+  text-align: center;
+}
+.rack button {
+  background: none;
+  width: 100%;
+  border: 0;
+  min-height: 72px;
+}
+.rack .vacant {
+  background: none;
+  border-style: dashed;
+}
+.rack .dim {
+  background: #ebe9e3;
+}
+.rack .picked,
+.picked {
+  background: #f6e6e9;
+  box-shadow: inset 0 0 0 2px var(--wine);
+}
+.collection input[type="number"] {
+  width: 118px;
+}
+dialog {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: none;
+  width: min(470px, 100%);
+  max-width: 100%;
+  padding: 24px;
+  border: 0;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+dialog::backdrop {
+  background: #20191559;
+}
+dialog p,
+dialog .bar,
+fieldset {
+  margin: 14px 0;
+}
+fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+fieldset label {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+fieldset input {
+  min-width: 0;
+  width: 100%;
+}
+dialog [role="alert"] {
+  color: var(--wine);
+}
+.empty {
+  text-align: center;
+}
+@media (max-width: 600px) {
+  .switch {
+    width: 100%;
+  }
+  .switch button {
+    flex: 1;
+    padding: 9px 3px;
+  }
+  .tools input {
+    flex-basis: 100%;
+  }
+  .tools select,
+  .tools button {
+    padding: 8px;
+  }
+  .tools {
+    gap: 6px;
+  }
+  .summary span {
+    width: 100%;
+  }
+  .collection .summary button {
+    padding: 8px;
+  }
+  .summary small {
+    font-size: 11px;
+  }
+  .collection dialog {
+    padding: 16px;
+  }
+  .gallery {
+    grid-template-columns: 1fr;
+  }
+}

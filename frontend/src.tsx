@@ -1,9 +1,10 @@
 import { createRoot } from "react-dom/client";
 import { useState, useRef, useEffect, ReactNode } from "react";
 import "./app.css";
+import { Collection } from "./inventory";
 
 type Counts = { held: number; sealed: number; occupied: number };
-type Bottle = {
+export type Bottle = {
   id: string;
   release_id: string;
   wine: string;
@@ -39,7 +40,7 @@ type Client = {
   scopes: string[];
 };
 type Code = { code: string; client_id: string };
-type Call = <T>(path: string, body?: object) => Promise<T>;
+export type Call = <T>(path: string, body?: object) => Promise<T>;
 const actions: Record<string, string> = {
   receive: "收货入柜",
   move: "移动酒瓶",
@@ -54,6 +55,10 @@ const labels: Record<string, string> = {
   "result.read": "结果",
 };
 const errors: Record<string, string> = {
+  DATABASE_BUSY: "数据库忙，请稍后刷新并核对执行记录。",
+  SLOT_CONFLICT: "格位冲突，请刷新后选择空位。",
+  INVALID_INPUT: "请检查年份、酒名及格号。",
+  INVALID_TRANSITION: "当前状态不允许此操作，请检查目标格位。",
   FORBIDDEN: "权限不足或会话已失效，请检查登录码和授权。",
   STALE_VERSION: "库存已变更，需重新提案。",
   APPROVAL_EXPIRED: "提案已过期，需重新提案。",
@@ -62,7 +67,7 @@ const errors: Record<string, string> = {
   INVALID_RECEIPT: "回执核验失败，请停止操作。",
   REPLAY_MISMATCH: "库存核验失败，请停止操作。",
 };
-function message(e: unknown) {
+export function message(e: unknown) {
   return (
     (e instanceof Error && errors[e.message]) ||
     "请求未确认，请刷新并查阅执行记录，勿重复操作。"
@@ -81,7 +86,11 @@ function state(b?: Bottle) {
   return (
     { sealed: "未开", opened: "已开", finished: "已喝完" }[b.state] +
     " · " +
-    (b.slot === null ? "柜外" : "格位 " + b.slot) +
+    (b.state === "finished"
+      ? "不再持有"
+      : b.slot === null
+        ? "柜外 · 未细分"
+        : "格位 " + b.slot) +
     " · v" +
     b.version
   );
@@ -279,12 +288,14 @@ function Clients({
   );
 }
 const tabs: Record<string, string> = {
+  home: "我的库存",
   queue: "待审批",
   history: "执行记录",
   clients: "客户端",
   verify: "核验库存",
 };
 function App() {
+  const [, bump] = useState(0);
   const token = useRef("");
   const generation = useRef(0);
   const [signed, sign] = useState(false);
@@ -305,14 +316,18 @@ function App() {
     });
     const doc = await r.json();
     if (!r.ok) throw Error(doc.error.code);
-    return doc.data;
+    return path === "inventory"
+      ? { ...doc.data, snapshot_version: doc.snapshot_version }
+      : doc.data;
   };
-  async function load(page: string) {
+  async function load(page: string, focus?: string) {
+    bump((x) => x + 1);
     select(page);
     render(null);
     notice("");
     const id = ++generation.current,
       start = performance.now();
+    if (page === "home") return;
     const props = {
       api,
       notice: (s: string) => {
@@ -351,16 +366,21 @@ function App() {
         if (!results.length) props.notice("暂无已提交的服务操作。");
       } else {
         const queue = await api<Queue>("owner/approvals");
-        next = queue.items.map((p) => (
-          <Review
-            {...props}
-            key={id + p.preview_id}
-            p={p}
-            version={queue.snapshot_version}
-            start={start}
-          />
-        ));
-        if (!queue.items.length)
+        if (focus) props.notice("当前只显示刚创建的提案。点击待审批查看全部。");
+        next = queue.items
+          .filter((p) => !focus || p.preview_id === focus)
+          .map((p) => (
+            <Review
+              {...props}
+              key={id + p.preview_id}
+              p={p}
+              version={queue.snapshot_version}
+              start={start}
+            />
+          ));
+        if (focus && !queue.items.some((p) => p.preview_id === focus))
+          props.notice("未找到该提案，请查执行记录。");
+        else if (!queue.items.length)
           props.notice("暂无待审批提案。收到新请求后请刷新。");
       }
       if (id === generation.current) render(next);
@@ -378,7 +398,7 @@ function App() {
         await api<{ token: string }>("session/owner", { code })
       ).token;
       sign(true);
-      load("queue");
+      load("home");
     } catch (e) {
       notice(message(e));
     }
@@ -414,7 +434,7 @@ function App() {
         {signed ? (
           <>
             <div className="bar">
-              <h1>酒窖审批台</h1>
+              <h1>{tab === "home" ? "我的藏酒" : "酒窖审批台"}</h1>
               <button id="refresh" onClick={() => load(tab)}>
                 刷新
               </button>
@@ -431,11 +451,18 @@ function App() {
                 </button>
               ))}
             </nav>
+            <div hidden={tab !== "home"}>
+              <Collection
+                api={api}
+                active={tab === "home" ? generation.current : 0}
+                review={(id) => load("queue", id)}
+              />
+            </div>
           </>
         ) : (
           <section id="login">
             <small>PRIVATE CELLAR　 /　 OWNER</small>
-            <h1>酒窖审批台</h1>
+            <h1>私人酒窖</h1>
             <p>
               请从启动服务的本机终端获取一次性登录码。登录码有效期为两分钟。
             </p>
@@ -452,7 +479,7 @@ function App() {
               }}
             />
             <button className="primary" id="enter" onClick={enter}>
-              进入审批台
+              进入酒窖
             </button>
           </section>
         )}

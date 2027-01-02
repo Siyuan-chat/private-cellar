@@ -20,6 +20,14 @@ def fields(data, *names):
     require(type(data) is dict and set(data) == set(names), "INVALID_INPUT")
 
 
+def parse_command(cmd):
+    require(type(cmd) is dict, "INVALID_INPUT")
+    if "slots" in cmd:
+        require(type(cmd["slots"]) is list, "INVALID_INPUT")
+        cmd["slots"] = tuple(cmd["slots"])
+    return Command(**cmd)
+
+
 def unique(pairs):
     data = dict(pairs)
     require(len(data) == len(pairs), "INVALID_INPUT")
@@ -129,6 +137,19 @@ class Server(ThreadingHTTPServer):
                 return dict(logged_out=True)
         if parts[0] == "owner":
             require(g is None)
+            if parts == ["owner", "view"]:
+                if post:
+                    fields(data, "view")
+                    require(type(data["view"]) is str, "INVALID_INPUT")
+                return a.view_preference(t, data.get("view"))
+            if post and parts == ["owner", "proposals"]:
+                fields(data, "command", "snapshot_version")
+                return a.owner_propose(
+                    t,
+                    parse_command(data["command"]),
+                    data["snapshot_version"],
+                    request_id,
+                )
             return self.owner(t, parts[1:], post, data)
         if not post and parts == ["capabilities"]:
             scopes = g.scopes if g else SCOPES
@@ -159,15 +180,10 @@ class Server(ThreadingHTTPServer):
             require(g is not None)
             refresh = data.pop("refresh", False)
             fields(data, "command")
-            cmd = data["command"]
-            require(type(cmd) is dict, "INVALID_INPUT")
-            if "slots" in cmd:
-                require(type(cmd["slots"]) is list, "INVALID_INPUT")
-                cmd["slots"] = tuple(cmd["slots"])
             return a._call(
                 t,
                 "preview",
-                command=Command(**cmd),
+                command=parse_command(data["command"]),
                 refresh=refresh,
                 request_id=request_id,
             )

@@ -36,6 +36,17 @@ const [origin, code, operation] = JSON.parse(
     await page.goto(origin);
     await page.fill("#code", code);
     await page.click("#enter");
+    if (!operation) {
+      await page.locator("#rack[aria-pressed=true]").waitFor();
+      assert.match(await page.innerText("#slot3"), /Synthetic/);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+      console.log("Restart: preferred rack and inventory restored");
+      return;
+    }
+    await page.locator("#wall[aria-pressed=true]").waitFor();
+    await page.getByText("还没有藏酒").waitFor();
+    await page.click("#queue");
     const card = (key) =>
       page
         .locator("#content section")
@@ -70,6 +81,17 @@ const [origin, code, operation] = JSON.parse(
     await page.getByText(/核验通过/).waitFor();
     await page.click("#clients");
     await page.getByText("生成配对码").waitFor();
+    await page.click("#home");
+    await require("./inventory.cjs")(page, assert);
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().endsWith("/owner/view") &&
+          r.request().postData()?.includes("rack") &&
+          r.ok(),
+      ),
+      page.click("#rack"),
+    ]);
     await page.click("#exit");
     await page.locator("#enter").waitFor();
     assert.deepEqual(errors, []);
@@ -85,8 +107,8 @@ const [origin, code, operation] = JSON.parse(
     e.name,
     e.stack
       .split("\n")
-      .filter((l) => l.includes("browser.cjs"))
-      .map((l) => l.split("browser.cjs").pop()),
+      .filter((l) => l.includes(".cjs:"))
+      .map((l) => l.split("/").pop()),
   );
   process.exitCode = 1;
 });

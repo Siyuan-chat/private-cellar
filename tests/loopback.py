@@ -104,6 +104,26 @@ class Loopback(unittest.TestCase):
             "/session/client", body=dict(code=offer["code"]), headers={"Origin": None}
         )["token"]
 
+    def test_owner_inventory(self):
+        client = self.pair()
+        v = self.call("/inventory", self.o, envelope=True)["snapshot_version"]
+        body = dict(snapshot_version=v, command=CMD)
+        for path, data in [
+            ("/owner/proposals", body),
+            ("/owner/view", dict(view="rack")),
+        ]:
+            self.call(path, client, data, 403)
+        self.assertEqual(self.call("/owner/view", self.o), "wall")
+        self.call("/owner/view", self.o, dict(view="../invalid"), 400)
+        self.call("/owner/view", self.o, dict(view="rack"))
+        self.assertEqual(self.call("/owner/view", self.o), "rack")
+        path = "/owner/proposals"
+        proposal = self.call(path, self.o, body)
+        self.assertEqual(self.call(path, self.o, body), proposal)
+        self.assertFalse(self.call("/inventory", self.o)["bottles"])
+        self.call(path, self.o, dict(body, snapshot_version=v + 1), 409)
+        self.assertEqual(len(self.call("/owner/approvals", self.o)["items"]), 1)
+
     def test_boundary(self):
         self.assertFalse(self.call("/health")["verified"])
         c = self.pair()

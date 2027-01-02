@@ -20,16 +20,28 @@ try:
     propose("reject")
     op = propose("approve")
     propose("stale")
-    run = subprocess.run(
-        ["node", str(Path(__file__).with_name("browser.cjs"))],
-        input=json.dumps([case.origin, case.server.owner_code(), op]),
-        text=True,
-        timeout=60,
-    )
-    run.check_returncode()
+
+    def browser(op):
+        run = subprocess.run(
+            ["node", str(Path(__file__).with_name("browser.cjs"))],
+            input=json.dumps([case.origin, case.server.owner_code(), op]),
+            text=True,
+            timeout=60,
+        )
+        run.check_returncode()
+
+    browser(op)
+    case.server.shutdown()
+    case.app.close()
+    case.start()
+    browser(None)
     assert [e["kind"] for e in case.cli.read(True, True)[1]["events"]] == [
         "init",
         "receive",
+        "receive",
+        "open",
+        "move",
+        "finish",
         "receive",
     ]
 finally:
