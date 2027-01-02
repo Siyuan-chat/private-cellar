@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 from .application import uid
-from .approval import LocalService
+from .approval import LocalService, InventoryRead
 from .contracts import error_response, response_base
 from .domain import Command, Error
 from .identity import require, SCOPES, READ, PREVIEW, LOCATION, Credential
@@ -147,21 +147,14 @@ class Server(ThreadingHTTPServer):
                 <= ({"filters"} if totals else {"filters", "sort", "limit", "cursor"}),
                 "INVALID_INPUT",
             )
-            return a.search(t, totals=totals, **data)
-        if not post and parts == ["locations"]:
-            return a.locations(t)
-        if not post and parts == ["history"]:
-            return a._call(t, "history") if g else a.owner_read(t, "history")
-        if not post and parts[0] == "inventory" and len(parts) <= 2:
-            view = a._call(t, "list") if g else a.owner_read(t, "list")
-            if len(parts) == 1:
-                return view
-            if parts[1] == "counts":
-                return view["counts"]
-            for b in view["bottles"]:
-                if b["id"] == parts[1]:
-                    return b
-            raise Error("NOT_FOUND")
+            require(
+                "filters" not in data or type(data["filters"]) is dict, "INVALID_INPUT"
+            )
+            return a.search_read(t, totals=totals, **data)
+        if not post and parts in (["locations"], ["history"], ["inventory"]):
+            return a.inventory_read(t, parts[0])
+        if not post and parts[0] == "inventory" and len(parts) == 2:
+            return a.inventory_read(t, "inventory", parts[1])
         if post and parts == ["proposals"]:
             require(g is not None)
             refresh = data.pop("refresh", False)
@@ -337,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(len(raw) == size, "INVALID_INPUT")
                 data = json.loads(raw.decode(), object_pairs_hook=unique)
                 require(type(data) is dict, "INVALID_INPUT")
-            response["data"] = self.server.route(
+            result = self.server.route(
                 self.command,
                 parts,
                 token,
@@ -345,10 +338,16 @@ class Handler(BaseHTTPRequestHandler):
                 h.get("X-Cellar-Key"),
                 response["request_id"],
             )
-            payload = response["data"]
+            if isinstance(result, InventoryRead):
+                response["snapshot_version"] = result.version
+                result = result.data
+            payload = response["data"] = result
             if isinstance(payload, dict):
                 response["snapshot_version"] = payload.get(
-                    "snapshot_version", payload.get("committed_snapshot_version")
+                    "snapshot_version",
+                    payload.get(
+                        "committed_snapshot_version", response["snapshot_version"]
+                    ),
                 )
                 bottles = payload.get("bottles", [])
                 if parts[0] == "inventory" and "id" in payload:

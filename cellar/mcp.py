@@ -9,6 +9,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 from .contracts import error_response, response_base
 from .domain import Error
+from .filters import filter_fields
 
 VERSION = "2025-06-18"
 MAX = 65536
@@ -46,11 +47,8 @@ def tools(cap):
     scopes = cap["scopes"]
     if "inventory.read" not in scopes:
         return out
-    fields = dict(
-        id=ID, release_id=ID, wine=TEXT, vintage=TEXT, state=TEXT, version=NUM
-    )
-    if "inventory.location.read" in scopes:
-        fields["slot"] = {"type": ["integer", "null"]}
+    fields = filter_fields("inventory.location.read" in scopes)
+    if "slot" in fields:
         add("inventory.locations", "可见柜位和占用情况")
     filters = schema(fields)
     add(

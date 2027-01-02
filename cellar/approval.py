@@ -14,6 +14,7 @@ from .contracts import (
     error_response,
     ExecutionContext,
 )
+from .filters import validate
 from .domain import Command, Error, counts
 from .identity import (
     Authority,
@@ -106,7 +107,13 @@ def filtered(result, g):
     )
 
 
-def query(method, g, current, events, sort="id", filters=None):
+@dataclass(frozen=True)
+class InventoryRead:
+    version: int
+    data: object
+
+
+def query(method, g, current, events, capacity, sort="id", filters=None):
     if method == "history":
         require(HISTORY in g.scopes and filters is None and sort == "id")
         return [
@@ -114,12 +121,9 @@ def query(method, g, current, events, sort="id", filters=None):
             for e in events
             if e["actor"] == g.actor and (LOCATION in g.scopes or e["kind"] != "move")
         ]
-    fields = {"id", "release_id", "wine", "vintage", "state", "version"}
-    if LOCATION in g.scopes:
-        fields.add("slot")
     if filters is None:
         filters = {}
-    require(type(filters) is dict and filters.keys() <= fields and sort in fields)
+    validate(filters, sort, LOCATION in g.scopes, capacity)
     rows = [b for b in current if all(getattr(b, k) == v for k, v in filters.items())]
     rows.sort(key=lambda b: (getattr(b, sort) is None, getattr(b, sort)))
     return dict(
@@ -320,7 +324,7 @@ class LocalService(Authority):
                     return self.propose(
                         db, g, command, current, capacity, refresh, request_id
                     )
-                return query(method, g, current, events, **options)
+                return query(method, g, current, events, capacity, **options)
 
     def summary(self, p, version):
         if self.status[p.id] == "pending":
@@ -544,21 +548,55 @@ class LocalService(Authority):
                 )
 
     def locations(self, token):
-        with self.work, self.lock:
-            g = self.check(token)
-            require(not g or {READ, LOCATION} <= g.scopes)
-            with self.verified() as (_, (current, capacity, _events)):
-                self.check(token)
-                return dict(
-                    capacity=capacity,
-                    occupied=[
-                        dict(slot=b.slot, bottle_id=b.id)
-                        for b in current
-                        if b.slot is not None
-                    ],
-                )
+        return self.inventory_read(token, "locations").data
 
-    def search(
+    def inventory_read(self, token, resource, selector=None):
+        with self.work, self.lock:
+            grant = self.check(token)
+            require(not grant or READ in grant.scopes)
+            with self.verified() as (db, (current, capacity, events)):
+                self.check(token)
+                version = infra.snapshot(db)
+                if resource == "locations":
+                    require(not grant or LOCATION in grant.scopes)
+                    data = dict(
+                        capacity=capacity,
+                        occupied=[
+                            dict(slot=b.slot, bottle_id=b.id)
+                            for b in current
+                            if b.slot is not None
+                        ],
+                    )
+                elif resource == "history":
+                    data = (
+                        query("history", grant, current, events, capacity)
+                        if grant
+                        else events
+                    )
+                else:
+                    require(resource == "inventory")
+                    data = (
+                        query("list", grant, current, events, capacity)
+                        if grant
+                        else dict(
+                            bottles=list(map(projection, current)),
+                            counts=counts(current),
+                            capacity=capacity,
+                        )
+                    )
+                    if selector == "counts":
+                        data = data["counts"]
+                    elif selector is not None:
+                        data = next(
+                            (b for b in data["bottles"] if b["id"] == selector), None
+                        )
+                        require(data is not None, "NOT_FOUND")
+                return InventoryRead(version, data)
+
+    def search(self, token, **options):
+        return self.search_read(token, **options).data
+
+    def search_read(
         self, token, *, filters=None, sort="id", limit=50, cursor=None, totals=False
     ):
         with self.work, self.lock:
@@ -568,22 +606,12 @@ class LocalService(Authority):
                 type(limit) is int and 1 <= limit <= 100 and type(sort) is str,
                 "INVALID_INPUT",
             )
-            require(
-                filters is None
-                or (
-                    type(filters) is dict
-                    and all(
-                        type(v) in (str, int) or v is None for v in filters.values()
-                    )
-                ),
-                "INVALID_INPUT",
-            )
-            with self.verified() as (db, (current, _, events)):
-                result = query("list", grant, current, events, sort, filters)
+            with self.verified() as (db, (current, capacity, events)):
+                result = query("list", grant, current, events, capacity, sort, filters)
                 version = infra.snapshot(db)
                 self.check(token)
                 if totals:
-                    return result["counts"]
+                    return InventoryRead(version, result["counts"])
                 signature = sha256(canonical([filters, sort, limit]).encode()).digest()
                 start = 0
                 if cursor is not None:
@@ -607,9 +635,12 @@ class LocalService(Authority):
                         version,
                         end,
                     )
-                return dict(
-                    snapshot_version=version,
-                    counts=result["counts"],
-                    bottles=rows[start:end],
-                    next_cursor=more,
+                return InventoryRead(
+                    version,
+                    dict(
+                        snapshot_version=version,
+                        counts=result["counts"],
+                        bottles=rows[start:end],
+                        next_cursor=more,
+                    ),
                 )

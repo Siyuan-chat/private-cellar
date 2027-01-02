@@ -458,6 +458,121 @@ class Channels(unittest.TestCase):
         self.tool("inventory.search", "FORBIDDEN")
         self.tool("command.preview", "FORBIDDEN", command=loopback.CMD)
 
+    def test_read_snapshot(self):
+        offer = self.grant()
+        self.launch(offer)
+        op = self.tool("command.preview", command=loopback.CMD)["data"]["operation_id"]
+        receipt = self.approve(op)
+        bid = receipt["bottles"][0]["id"]
+        token = self.call("/session/client", body=self.reconnect(offer["client_id"]))[
+            "token"
+        ]
+        for version in [2, 3]:
+            if version == 3:
+                self.cli.execute(
+                    Command("open", "change", bottle_id=bid, expected_version=1)
+                )
+            self.assertEqual(self.cli_json("list")["snapshot_version"], version)
+            for name, path, args, body in [
+                ("inventory.counts", "/inventory/counts", {}, {}),
+                ("inventory.get", "/inventory/" + bid, {"bottle_id": bid}, None),
+                ("inventory.locations", "/locations", {}, None),
+                ("inventory.search", "/inventory/search", {}, {}),
+            ]:
+                m = self.tool(name, **args)
+                h = self.call(path, token, body, envelope=True)
+                c = self.client(offer, name, args)
+                for doc in (m, h, c):
+                    self.assertEqual(doc["snapshot_version"], version)
+                    self.assertEqual(doc["data"], m["data"])
+                    self.assertEqual(doc["evidence"], m["evidence"])
+                if name == "inventory.get":
+                    self.assertEqual(m["evidence"], [bid + "@" + str(version - 1)])
+                if name == "inventory.counts":
+                    self.assertEqual(m["data"]["sealed"], 4 - version)
+            for path in [
+                "/inventory",
+                "/inventory/counts",
+                "/history",
+                "/locations",
+                "/inventory/" + bid,
+            ]:
+                for who in (token, self.o):
+                    self.assertEqual(
+                        self.call(path, who, envelope=True)["snapshot_version"], version
+                    )
+        old = self.tool("result.get", operation_id=op, idempotency_key="r")
+        self.assertEqual(old["snapshot_version"], 2)
+        self.assertEqual(old["data"]["counts"], receipt["counts"])
+
+    def test_interleaved_read(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        self.cli.execute(
+            Command("receive", "initial", wine="demo", vintage="NV", slots=(1,))
+        )
+        self.launch(self.grant())
+        original = self.app.verified
+
+        @contextmanager
+        def intervening_write(*args, **kwargs):
+            with original(*args, **kwargs) as data:
+                yield data
+            self.cli.execute(
+                Command("receive", "later", wine="demo", vintage="NV", slots=(2,))
+            )
+
+        with patch.object(self.app, "verified", intervening_write):
+            old = self.tool("inventory.counts")
+        self.assertEqual((old["snapshot_version"], old["data"]["held"]), (2, 1))
+        new = self.tool("inventory.counts")
+        self.assertEqual((new["snapshot_version"], new["data"]["held"]), (3, 2))
+
+    def test_typed_filters(self):
+        self.cli.execute(
+            Command("receive", "r", wine="demo", vintage="NV", slots=(1, 2))
+        )
+        offer = self.grant()
+        self.launch(offer)
+        http = self.call("/session/client", body=self.reconnect(offer["client_id"]))[
+            "token"
+        ]
+        for name in ["inventory.search", "inventory.counts"]:
+            path = "/" + name.replace(".", "/")
+            for key, values in {
+                "version": ["1", True, 0, None, -1, 1.0],
+                "wine": [123, " ", "a" * 201],
+                "state": ["other", True],
+                "id": ["bad"],
+                "release_id": [1],
+                "slot": [True, 0, 5, "1"],
+                "vintage": [{}],
+            }.items():
+                for value in values:
+                    args = dict(filters={key: value})
+                    self.tool(name, "INVALID_INPUT", **args)
+                    self.assertEqual(self.call(path, http, args, 400), "INVALID_INPUT")
+            for filters, count in [
+                ({"version": 1}, 2),
+                ({"wine": "absent"}, 0),
+                ({"slot": None}, 0),
+                ({"slot": 1}, 1),
+            ]:
+                result = self.tool(name, filters=filters)["data"]
+                self.assertEqual(result.get("counts", result)["held"], count)
+        self.assertEqual(
+            self.client(offer, "inventory.search", {"filters": {"version": "1"}})[
+                "error"
+            ]["code"],
+            "INVALID_INPUT",
+        )
+        self.stop(self.proc)
+        self.launch(self.grant(["inventory.read"]))
+        for bad in [1, None, True, {}, [], 0, "1"]:
+            for name in ("inventory.search", "inventory.counts"):
+                self.tool(name, "FORBIDDEN", filters={"version": "bad", "slot": bad})
+
     def client(self, offer, name, args):
         r = subprocess.run(
             ["cellar-client", name],

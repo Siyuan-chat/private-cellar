@@ -48,7 +48,16 @@ class Loopback(unittest.TestCase):
         self.o = self.call("/session/owner", body=dict(code=code))["token"]
         self.call("/session/owner", body=dict(code=code), status=403)
 
-    def call(self, path, token=None, body=None, status=200, headers=None, verb=None):
+    def call(
+        self,
+        path,
+        token=None,
+        body=None,
+        status=200,
+        headers=None,
+        verb=None,
+        envelope=False,
+    ):
         c = http.client.HTTPConnection(*self.server.server_address, timeout=5)
         h = {"X-Cellar": "1", "Content-Type": "application/json", "Origin": self.origin}
         if token:
@@ -69,6 +78,8 @@ class Loopback(unittest.TestCase):
                 self.assertIn(r.status, status)
                 return r.status
             self.assertEqual(r.status, status, doc.get("error", {}).get("code"))
+            if envelope:
+                return doc
             return doc.get("data") if status == 200 else doc["error"]["code"]
         finally:
             c.close()
